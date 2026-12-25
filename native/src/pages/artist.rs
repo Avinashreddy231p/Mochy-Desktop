@@ -83,7 +83,7 @@ impl ArtistView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, live: Option<ImageId>, live_fade: f32) -> (El<'a>, ArtistAction) {
+    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, live: Option<ImageId>, live_fade: f32, stat: Option<&mochy_core::library::EntityStat>) -> (El<'a>, ArtistAction) {
         let mut action = ArtistAction::None;
         if ui.clicked(id("artist-back")) {
             action = ArtistAction::Back;
@@ -176,6 +176,9 @@ impl ArtistView {
             }
             Some(Ok(data)) => {
                 page = page.child(self.cards(ui, covers, data, frame, &mut action));
+                if let Some(st) = stat.filter(|s| s.plays > 0) {
+                    page = page.child(artist_stats_card(&self.name, st, frame));
+                }
                 for (i, section) in data.page.sections.iter().enumerate() {
                     if section.items.is_empty() {
                         continue;
@@ -318,4 +321,66 @@ fn round<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str) -> El<'a> {
         .stroke(1.0, BORDER_SUBTLE)
         .scale(press)
         .child(icon(glyph, 15.0, TEXT))
+}
+
+fn artist_stats_card<'a>(name: &str, st: &mochy_core::library::EntityStat, frame: &Frame) -> El<'a> {
+    let now = mochy_core::stats::now_epoch_ms();
+    let dur = mochy_core::stats::format_short_duration(st.play_time_ms);
+    let last = st
+        .last_played_at
+        .map(|t| mochy_core::stats::format_relative_time(t, now))
+        .unwrap_or_else(|| "—".into());
+    let first = st
+        .first_played_at
+        .map(|t| mochy_core::stats::format_relative_time(t, now))
+        .unwrap_or_else(|| "—".into());
+    let cell = |label: &'static str, value: String, hi: bool| -> El<'a> {
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(text(label, font(11.0, TEXT_SECONDARY).lines(1)))
+            .child(text(value, bold(16.0, if hi { ACCENT } else { TEXT }).lines(1)))
+    };
+    div()
+        .w_full()
+        .pad(12.0, frame.gutter, 0.0, frame.content_x)
+        .child(
+            col()
+                .w_full()
+                .radius(14.0)
+                .bg(SURFACE)
+                .stroke(1.0, BORDER_SUBTLE)
+                .pad(14.0, 18.0, 14.0, 18.0)
+                .gap(10.0)
+                .child(
+                    col()
+                        .w_full()
+                        .gap(3.0)
+                        .child(text("YOUR STATS · ALL-TIME", bold(11.0, ACCENT).tracking(0.06).lines(1)))
+                        .child(text(
+                            format!(
+                                "You've spent {dur} with {name} across {} play{}.",
+                                st.plays,
+                                if st.plays == 1 { "" } else { "s" }
+                            ),
+                            font(12.5, TEXT_SECONDARY).lines(1),
+                        )),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(14.0)
+                        .child(cell(
+                            "RANK",
+                            if st.rank > 0 { format!("#{} · {}", st.rank, st.tier) } else { st.tier.clone() },
+                            true,
+                        ))
+                        .child(cell("SCORE", format!("{:.1}", st.score), false))
+                        .child(cell("PLAYS", format!("{}", st.plays), false))
+                        .child(cell("LISTENING TIME", dur, false))
+                        .child(cell("LAST PLAYED", last, false))
+                        .child(cell("FIRST PLAYED", first, false)),
+                ),
+        )
 }

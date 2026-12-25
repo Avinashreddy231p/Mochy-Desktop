@@ -121,6 +121,8 @@ pub(crate) struct SheetState {
     page: Page,
     // true when a sub view was entered from the actions page so back returns there instead of closing
     return_to_actions: bool,
+    // true when Song Details and More menu render side-by-side (from right-clicking the bottom song pill)
+    side_by_side: bool,
     anchor: Id,
     at: Option<(f32, f32)>,
     // a play, shuffle or add that's waiting for an album's, playlist's or artist's songs to arrive
@@ -158,11 +160,34 @@ impl SheetState {
 
 // opens a sheet beside the button it came from, or at the pointer for a right click
 pub(super) fn open(shell: &mut Shell, target: Target, anchor: Id, at: Option<(f32, f32)>) {
+    let is_song = if let Target::Song { song, .. } = &target {
+        shell.song_about.prepare(song);
+        shell.backend.song_about(song.clone());
+        true
+    } else {
+        false
+    };
     let s = &mut shell.sheet;
     s.open = true;
     s.target = Some(target);
     s.page = Page::Actions;
     s.return_to_actions = true;
+    s.side_by_side = is_song;
+    s.anchor = anchor;
+    s.at = at;
+}
+
+// opens song details and the actions menu side-by-side above the bottom song pill
+pub(super) fn open_song_with_details(shell: &mut Shell, song: SongItem, anchor: Id, at: Option<(f32, f32)>) {
+    shell.lyrics_menu = None;
+    shell.song_about.prepare(&song);
+    shell.backend.song_about(song.clone());
+    let s = &mut shell.sheet;
+    s.open = true;
+    s.target = Some(Target::Song { song, playlist: None, queued: None });
+    s.page = Page::Actions;
+    s.return_to_actions = true;
+    s.side_by_side = true;
     s.anchor = anchor;
     s.at = at;
 }
@@ -177,6 +202,7 @@ pub(super) fn open_song_details(shell: &mut Shell, song: SongItem, anchor: Id) {
     s.target = Some(Target::Song { song, playlist: None, queued: None });
     s.page = Page::SongDetails;
     s.return_to_actions = false;
+    s.side_by_side = false;
     s.anchor = anchor;
     s.at = None;
 }
@@ -190,6 +216,7 @@ pub(super) fn open_sleep_timer(shell: &mut Shell, anchor: Id) {
     s.target = Some(Target::Song { song, playlist: None, queued: None });
     s.page = Page::SleepTimer;
     s.return_to_actions = false;
+    s.side_by_side = false;
     s.anchor = anchor;
     s.at = None;
 }
@@ -378,7 +405,16 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     let Some(target) = shell.sheet.target.clone() else { return };
     match shell.sheet.page {
-        Page::Actions => action_clicks(shell, ui, target),
+        Page::Actions => {
+            if shell.sheet.side_by_side {
+                if let Target::Song { song, .. } = &target {
+                    super::song_details::clicks(shell, ui, Page::SongDetails, song);
+                }
+            }
+            if shell.sheet.open && shell.sheet.page == Page::Actions {
+                action_clicks(shell, ui, target);
+            }
+        }
         Page::Playlists => playlist_clicks(shell, ui, target),
         Page::Delete => delete_clicks(shell, ui, target),
         page @ (Page::SongDetails | Page::AboutSong | Page::AboutSource | Page::StreamInfo) => {
@@ -729,9 +765,41 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let Some(target) = shell.sheet.target.clone() else { return };
     let page = shell.sheet.page;
     let show_back = shell.sheet.return_to_actions;
+    let side_by_side = shell.sheet.side_by_side && page == Page::Actions && w >= 680.0;
     let anchor = shell.sheet.anchor;
     let at = shell.sheet.at;
     scrim(ui, scene, text_system, id("sheet-scrim"), open, w, h);
+    if side_by_side {
+        if let Target::Song { song, .. } = &target {
+            let glass = blur_enabled(&shell.settings);
+            // More menu first (left, right under the cursor), Song Details beside it on the right
+            let menu_w = WIDTH;
+            let details_w = 320.0_f32;
+            let gap = 10.0_f32;
+            let total_w = (menu_w + gap + details_w).min((w - 32.0).max(260.0));
+            let (menu_body, menu_ph) = actions(shell, ui, &target);
+            let (details_body, details_ph) = super::song_details::build(shell, ui, Page::SongDetails, song, false, scale);
+            let max_h = menu_ph.max(details_ph).min((h - 32.0).max(160.0));
+            let (group_rect, rise) = place(ui, anchor, at, w, h, total_w, max_h);
+            let menu_h = menu_ph.min(max_h);
+            let details_h = details_ph.min(max_h);
+            let menu_y = if rise > 0.0 { group_rect.bottom() - menu_h } else { group_rect.y };
+            let details_y = if rise > 0.0 { group_rect.bottom() - details_h } else { group_rect.y };
+            let mrect = Rect::new(group_rect.x, menu_y, menu_w, menu_h);
+            let drect = Rect::new(group_rect.x + menu_w + gap, details_y, details_w, details_h);
+            let mut mpanel = panel(id("sheet-panel"), open, rise, menu_w, menu_h, PAD, glass);
+            for child in menu_body {
+                mpanel = mpanel.child(child);
+            }
+            let mut dpanel = panel(id("sheet-details-panel"), open, rise, details_w, details_h, PAD, glass);
+            for child in details_body {
+                dpanel = dpanel.child(child);
+            }
+            ui.render(scene, text_system, mpanel, mrect);
+            ui.render(scene, text_system, dpanel, drect);
+            return;
+        }
+    }
     let width = match page {
         Page::Actions | Page::Playlists | Page::Delete => WIDTH,
         Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation => 320.0,

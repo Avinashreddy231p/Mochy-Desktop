@@ -389,6 +389,54 @@ pub struct PlaylistSummary {
     pub in_my_playlists: bool,
 }
 
+// balanced affinity score combining play count and listening minutes so neither short skits nor long loops dominate
+pub fn rank_score(plays: usize, play_time_ms: i64) -> f32 {
+    if plays == 0 && play_time_ms <= 0 {
+        return 0.0;
+    }
+    let minutes = (play_time_ms.max(0) as f32) / 60_000.0;
+    let play_part = (plays as f32).sqrt() * 18.0;
+    let time_part = minutes.sqrt() * 12.0;
+    let depth_bonus = (plays.min(20) as f32) * (minutes.min(60.0) / 60.0) * 0.5;
+    ((play_part + time_part + depth_bonus) * 10.0).round() / 10.0
+}
+
+// percentile-based tier so S+/S/A feel equally fair across 7D vs All time and Songs vs Artists vs Albums
+pub fn rank_tier_percentile(rank: usize, total: usize) -> &'static str {
+    if total == 0 || rank == 0 {
+        return "D";
+    }
+    let pct = rank as f32 / total as f32;
+    if rank == 1 || pct <= 0.02 {
+        "S+"
+    } else if pct <= 0.10 {
+        "S"
+    } else if pct <= 0.25 {
+        "A"
+    } else if pct <= 0.50 {
+        "B"
+    } else if pct <= 0.75 {
+        "C"
+    } else {
+        "D"
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityStat {
+    pub plays: usize,
+    pub play_time_ms: i64,
+    pub first_played_at: Option<i64>,
+    pub last_played_at: Option<i64>,
+    #[serde(default)]
+    pub score: f32,
+    #[serde(default)]
+    pub rank: usize,
+    #[serde(default)]
+    pub tier: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySnapshot {
@@ -403,6 +451,14 @@ pub struct LibrarySnapshot {
     pub device_playlists: Vec<PlaylistSummary>,
     #[serde(default)]
     pub lyrics_offsets: HashMap<String, i32>,
+    #[serde(default)]
+    pub song_stats: HashMap<String, EntityStat>,
+    #[serde(default)]
+    pub artist_stats: HashMap<String, EntityStat>,
+    #[serde(default)]
+    pub artist_id_stats: HashMap<String, EntityStat>,
+    #[serde(default)]
+    pub album_stats: HashMap<String, EntityStat>,
 }
 
 pub struct Library {
@@ -1537,6 +1593,110 @@ impl Library {
             top_artists,
         };
 
+        // all-time per-song, per-artist, and per-album stats for instant detail screen readouts
+        let mut song_stats: HashMap<String, EntityStat> = HashMap::new();
+        let mut artist_stats: HashMap<String, EntityStat> = HashMap::new();
+        let mut artist_id_stats: HashMap<String, EntityStat> = HashMap::new();
+        let mut artist_id_to_names: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut album_stats: HashMap<String, EntityStat> = HashMap::new();
+        let mut album_primary_keys: HashSet<String> = HashSet::new();
+        let mut album_alias_map: HashMap<String, Option<String>> = HashMap::new();
+        let record = |map: &mut HashMap<String, EntityStat>, key: String, at: i64, ms: i64| {
+            let e = map.entry(key).or_default();
+            e.plays += 1;
+            e.play_time_ms += ms;
+            e.first_played_at = Some(e.first_played_at.map_or(at, |p| p.min(at)));
+            e.last_played_at = Some(e.last_played_at.map_or(at, |p| p.max(at)));
+        };
+        for ev in &store.events {
+            // match core::stats: skip events for missing/deleted songs so ghost IDs never shift real ranks
+            let Some(entry) = store.songs.get(&ev.song_id) else {
+                continue;
+            };
+            let ms = if ev.play_time > 0 {
+                ev.play_time
+            } else {
+                entry.item.duration.unwrap_or(200).max(0) * 1000
+            };
+            record(&mut song_stats, ev.song_id.clone(), ev.played_at, ms);
+            let mut seen_a = HashSet::new();
+            let mut seen_aid = HashSet::new();
+            for artist in &entry.item.artists {
+                let ak = artist.name.trim().to_lowercase();
+                if !ak.is_empty() && seen_a.insert(ak.clone()) {
+                    record(&mut artist_stats, ak.clone(), ev.played_at, ms);
+                }
+                if let Some(aid) = artist.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if seen_aid.insert(aid.to_string()) {
+                        record(&mut artist_id_stats, aid.to_string(), ev.played_at, ms);
+                        if !ak.is_empty() {
+                            artist_id_to_names.entry(aid.to_string()).or_default().insert(ak);
+                        }
+                    }
+                }
+            }
+            if let Some(album) = &entry.item.album {
+                let aid = album.id.trim();
+                let aname = album.name.trim().to_lowercase();
+                let canonical = if !aid.is_empty() { aid.to_string() } else { aname.clone() };
+                if !canonical.is_empty() {
+                    album_primary_keys.insert(canonical.clone());
+                    record(&mut album_stats, canonical.clone(), ev.played_at, ms);
+                    if !aname.is_empty() && aname != canonical.to_lowercase() {
+                        // mark ambiguous aliases (2+ distinct albums sharing a name) as None so neither steals the other's rank
+                        album_alias_map
+                            .entry(aname)
+                            .and_modify(|slot| {
+                                if slot.as_deref() != Some(canonical.as_str()) {
+                                    *slot = None;
+                                }
+                            })
+                            .or_insert_with(|| Some(canonical));
+                    }
+                }
+            }
+        }
+        let assign_ranks = |map: &mut HashMap<String, EntityStat>, only: Option<&HashSet<String>>| {
+            let mut order: Vec<(String, f32, usize, i64)> = map
+                .iter_mut()
+                .map(|(k, st)| {
+                    st.score = rank_score(st.plays, st.play_time_ms);
+                    (k.clone(), st.score, st.plays, st.play_time_ms)
+                })
+                .filter(|(k, _, _, _)| only.is_none_or(|set| set.contains(k)))
+                .collect();
+            order.sort_by(|a, b| {
+                b.1.partial_cmp(&a.1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.2.cmp(&a.2))
+                    .then_with(|| b.3.cmp(&a.3))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            let total = order.len();
+            for (idx, (k, _, _, _)) in order.into_iter().enumerate() {
+                if let Some(st) = map.get_mut(&k) {
+                    let rank = idx + 1;
+                    st.rank = rank;
+                    st.tier = rank_tier_percentile(rank, total).to_string();
+                }
+            }
+        };
+        assign_ranks(&mut song_stats, None);
+        assign_ranks(&mut artist_stats, None);
+        assign_ranks(&mut artist_id_stats, None);
+        assign_ranks(&mut album_stats, Some(&album_primary_keys));
+        let _ = artist_id_to_names;
+        for (alias, target) in album_alias_map {
+            // never overwrite a distinct album whose own canonical key happens to equal this alias, or an ambiguous name
+            let Some(primary) = target else { continue };
+            if album_primary_keys.contains(&alias) {
+                continue;
+            }
+            if let Some(primary_stat) = album_stats.get(&primary).cloned() {
+                album_stats.insert(alias, primary_stat);
+            }
+        }
+
         LibrarySnapshot {
             liked_ids,
             liked_songs,
@@ -1548,6 +1708,10 @@ impl Library {
             recap,
             device_playlists,
             lyrics_offsets: store.lyrics_offsets.clone(),
+            song_stats,
+            artist_stats,
+            artist_id_stats,
+            album_stats,
         }
     }
 

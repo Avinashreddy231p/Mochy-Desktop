@@ -546,7 +546,40 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
         (true, None) => "Live on Wi-Fi".into(),
         (false, _) => "Offline".into(),
     };
-    let sync_line = dev.sync.as_ref().and_then(|s| s.message.clone().or_else(|| Some(format!("Sync: {}", s.phase))));
+    let last_sync_line = if dev.last_sync_at > 0 {
+        format!(
+            "Last synced {}",
+            mochy_core::stats::format_relative_time(dev.last_sync_at, mochy_core::stats::now_epoch_ms())
+        )
+    } else {
+        "Never synced".into()
+    };
+    let (playlist_count, playlist_songs) = shell
+        .library
+        .snapshot()
+        .map(|snap| {
+            let mut count = 0usize;
+            let mut songs = 0usize;
+            for p in &snap.device_playlists {
+                if p.device_id.as_deref() == Some(dev.id.as_str()) {
+                    count += 1;
+                    songs += p.song_ids.len();
+                }
+            }
+            (count, songs)
+        })
+        .unwrap_or((0, 0));
+    let counts_line = format!(
+        "{playlist_count} synced playlist{} ({playlist_songs} track{}) · {} streamable file{}",
+        if playlist_count == 1 { "" } else { "s" },
+        if playlist_songs == 1 { "" } else { "s" },
+        dev.file_count,
+        if dev.file_count == 1 { "" } else { "s" },
+    );
+    let sync_line = match dev.sync.as_ref().and_then(|s| s.message.clone().or_else(|| Some(format!("Sync: {}", s.phase)))) {
+        Some(msg) => format!("{last_sync_line} · {msg}"),
+        None => last_sync_line,
+    };
 
     let unlink_block = if shell.settings_ui.devices.confirm_unlink.as_deref() == Some(dev.id.as_str()) {
         row()
@@ -585,7 +618,8 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
                 .child(action_pill(ui, id("devd-sync"), "Sync library", false, false))
                 .child(action_pill(ui, id("devd-sync-profile"), "Sync profile", false, false)),
         )
-        .child_opt(sync_line.map(|s| text(s, font(12.0, TEXT_SECONDARY)).margin(0.0, 0.0, 10.0, 6.0)))
+        .child(text(counts_line, font(12.5, TEXT_SECONDARY)).margin(0.0, 0.0, 4.0, 6.0))
+        .child(text(sync_line, font(12.0, TEXT_SECONDARY)).margin(0.0, 0.0, 10.0, 6.0))
         .child(section_title("Permissions"))
         .child(card_group().child(r_rc).child(row_divider()).child(r_ac).child(row_divider()).child(r_ml).child(row_divider()).child(r_sl))
         .child(section_title("Danger zone"))

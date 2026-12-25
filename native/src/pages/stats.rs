@@ -3,10 +3,10 @@
 // logics are the nerves: instant timeframe switching, plays/time sorting, one-click play & artist navigation
 
 use crate::backend::{Backend, CollectionId};
-use crate::gfx::{Color, Fill, ImageId, Rect, Scene};
+use crate::gfx::{Color, ImageId, Rect, Scene};
 use crate::pages::{Covers, Opened};
 use crate::theme::{bold, font, SURFACE_HOVER};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Ui};
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, Curve, El, Id, Ui};
 use crate::widgets::{hover, text_field, TextFieldOpts};
 use mochy_core::recap::YearRecap;
 use mochy_core::stats::{
@@ -28,7 +28,6 @@ const INK: Color = Color::WHITE;
 const INK_2: Color = Color::hex(0xB8B8B8);
 const INK_3: Color = Color::hex(0x787878);
 const GRID: Color = Color::hex(0x242424);
-const BAR_REST: Color = Color::hex(0x343434);
 const HEAT_EMPTY: Color = Color::hex(0x191919);
 
 // CVD-safe categorical genre palette
@@ -49,8 +48,16 @@ pub enum StatsTab {
     Albums,
     Genres,
     Insights,
+    Ranks,
     Recent,
     Recap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankScope {
+    Songs,
+    Artists,
+    Albums,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +76,7 @@ pub enum GenreState {
 pub enum StatsAction {
     RangeChanged(StatsRange),
     PlaySong(SongItem),
+    OpenSongMenu(SongItem),
     OpenArtist(String, String),
     OpenAlbum(Opened),
     LoadRecap(i32),
@@ -100,7 +108,14 @@ pub struct StatsPage {
     pub recap_loading: bool,
     pub loading: bool,
     pub loaded_once: bool,
+    pub anim_start: Option<f32>,
+    pub rank_scope: RankScope,
     pub insights: crate::pages::stats_insights::InsightsState,
+    // cached sorted leaderboards so view() never clones/re-sorts unbounded lists every frame
+    sorted_songs: Vec<StatSong>,
+    sorted_artists: Vec<StatArtist>,
+    sorted_albums: Vec<StatAlbum>,
+    cached_sort: SortBy,
 }
 
 impl Default for StatsPage {
@@ -130,12 +145,46 @@ impl Default for StatsPage {
             recap_loading: false,
             loading: false,
             loaded_once: false,
+            anim_start: None,
+            rank_scope: RankScope::Songs,
             insights: crate::pages::stats_insights::InsightsState::default(),
+            sorted_songs: Vec::new(),
+            sorted_artists: Vec::new(),
+            sorted_albums: Vec::new(),
+            cached_sort: SortBy::Time,
         }
     }
 }
 
 impl StatsPage {
+    fn rebuild_sorted(&mut self) {
+        self.cached_sort = self.sort;
+        let Some(stats) = self.stats.as_ref() else {
+            self.sorted_songs.clear();
+            self.sorted_artists.clear();
+            self.sorted_albums.clear();
+            return;
+        };
+        let mut songs = stats.top_songs.clone();
+        let mut artists = stats.top_artists.clone();
+        let mut albums = stats.top_albums.clone();
+        match self.sort {
+            SortBy::Time => {
+                songs.sort_by(|a, b| b.play_time_ms.cmp(&a.play_time_ms).then_with(|| b.plays.cmp(&a.plays)));
+                artists.sort_by(|a, b| b.play_time_ms.cmp(&a.play_time_ms).then_with(|| b.plays.cmp(&a.plays)));
+                albums.sort_by(|a, b| b.play_time_ms.cmp(&a.play_time_ms).then_with(|| b.plays.cmp(&a.plays)));
+            }
+            SortBy::Plays => {
+                songs.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| b.play_time_ms.cmp(&a.play_time_ms)));
+                artists.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| b.play_time_ms.cmp(&a.play_time_ms)));
+                albums.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| b.play_time_ms.cmp(&a.play_time_ms)));
+            }
+        }
+        self.sorted_songs = songs;
+        self.sorted_artists = artists;
+        self.sorted_albums = albums;
+    }
+
     pub fn ensure_loaded(&mut self, backend: &Backend) {
         if !self.loaded_once && !self.loading {
             self.request(backend, self.range);
@@ -151,6 +200,11 @@ impl StatsPage {
         self.loading = true;
         self.loaded_once = true;
         self.genres = GenreState::Loading;
+        // clear index/date drill-downs so stale selections don't point at wrong items after switching ranges
+        self.selected_genre = None;
+        self.selected_decade = None;
+        self.selected_day = None;
+        self.insights = crate::pages::stats_insights::InsightsState::default();
         backend.stats(range);
     }
 
@@ -161,7 +215,7 @@ impl StatsPage {
         available: HashSet<StatsRange>,
         first_day: Option<NaiveDate>,
     ) {
-        let artists: Vec<String> = stats.top_artists.iter().map(|a| a.name.clone()).collect();
+        let artists: Vec<String> = stats.top_artists.iter().take(50).map(|a| a.name.clone()).collect();
         let tracks_for_years: Vec<(String, String, String)> = stats
             .top_songs
             .iter()
@@ -184,6 +238,8 @@ impl StatsPage {
             backend.stats_years(tracks_for_years);
         }
         self.stats = Some(stats);
+        self.anim_start = None;
+        self.rebuild_sorted();
     }
 
     pub fn accept_genres(&mut self, known: HashMap<String, String>) {
@@ -233,6 +289,77 @@ impl StatsPage {
         self.recap_loading = false;
         self.recap = Some(recap);
     }
+}
+
+pub(super) fn grow_progress(ui: &mut Ui, start: f32, duration: f32) -> f32 {
+    if duration <= 0.0 {
+        return 1.0;
+    }
+    let t = ((ui.time() - start) / duration).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ui.keep_moving();
+    }
+    Curve::Ios.at(t)
+}
+
+pub(super) fn section_header<'a>(title: &'static str) -> El<'a> {
+    col()
+        .w_full()
+        .gap(6.0)
+        .pad(10.0, 0.0, 10.0, 0.0)
+        .child(text(title, bold(11.5, ACCENT.with_alpha(0.85)).tracking(0.06).lines(1)))
+        .child(div().w_full().h(1.0).bg(Color::hex(0x282828)))
+}
+
+fn story_banner<'a>(eyebrow: &'static str, headline: String, subline: String) -> El<'a> {
+    col()
+        .w_full()
+        .radius(16.0)
+        .bg(CARD_BG)
+        .stroke(1.0, ACCENT.with_alpha(0.22))
+        .pad(16.0, 20.0, 16.0, 20.0)
+        .gap(5.0)
+        .margin(0.0, 0.0, 10.0, 0.0)
+        .child(text(eyebrow, bold(10.5, ACCENT).tracking(0.08).lines(1)))
+        .child(text(headline, bold(18.0, INK).line_height(1.3)))
+        .child(text(subline, font(12.5, INK_2).line_height(1.35)))
+}
+
+fn overview_story<'a>(s: &ListeningStats, artists: &[StatArtist], songs: &[StatSong], range_label: &str) -> El<'a> {
+    let dur = format_short_duration(s.total_ms);
+    let headline = match (artists.first(), songs.first()) {
+        (Some(a), Some(t)) => format!(
+            "In {range_label}, you spent {dur} with {} plays — led by {} and \"{}\".",
+            s.plays, a.name, t.title
+        ),
+        (Some(a), None) => format!(
+            "In {range_label}, you spent {dur} across {} plays — mostly with {}.",
+            s.plays, a.name
+        ),
+        _ => format!("In {range_label}, you spent {dur} across {} plays.", s.plays),
+    };
+    let day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let best_wd = s.weekday_ms.iter().enumerate().max_by_key(|(_, &v)| v).map(|(i, _)| day_names[i]).unwrap_or("Every day");
+    let best_hr = s.hour_plays.iter().enumerate().max_by_key(|(_, &v)| v).map(|(i, _)| i).unwrap_or(0);
+    let hr_label = match best_hr {
+        0 => "12 AM".to_string(),
+        1..=11 => format!("{best_hr} AM"),
+        12 => "12 PM".to_string(),
+        _ => format!("{} PM", best_hr - 12),
+    };
+    let mut parts = vec![
+        format!("Peak hour: {hr_label}"),
+        format!("Busiest day: {best_wd}"),
+    ];
+    if s.new_song_count > 0 {
+        parts.push(format!("{} new discover{}", s.new_song_count, if s.new_song_count == 1 { "y" } else { "ies" }));
+    }
+    if let Some(h) = &s.habits {
+        if h.longest_streak > 1 {
+            parts.push(format!("{}d streak", h.longest_streak));
+        }
+    }
+    story_banner("YOUR LISTENING STORY", headline, parts.join("  ·  "))
 }
 
 pub fn view<'a>(
@@ -426,22 +553,26 @@ pub fn view<'a>(
     root = root.child(header);
 
     // --- Sub-Tab Navigation Bar + right-aligned Sort & Export controls (never clips off-screen!) ---
-    let tabs: [(StatsTab, &'static str); 8] = [
+    let tabs: [(StatsTab, &'static str); 9] = [
         (StatsTab::Overview, "Overview"),
         (StatsTab::Tracks, "Tracks"),
         (StatsTab::Artists, "Artists"),
         (StatsTab::Albums, "Albums"),
         (StatsTab::Genres, "Genres"),
         (StatsTab::Insights, "Insights"),
+        (StatsTab::Ranks, "Ranks"),
         (StatsTab::Recent, "Recent"),
         (StatsTab::Recap, "Recap"),
     ];
-    let mut tab_left = row().gap(6.0).align_center();
+    let mut tab_left = row().wrap().gap(6.0).align_center();
     for (i, (t, lbl)) in tabs.iter().enumerate() {
         let tid = id_at("stats-tab", i);
         let active = page.tab == *t;
         if ui.clicked(tid) {
-            page.tab = *t;
+            if page.tab != *t {
+                page.tab = *t;
+                page.anim_start = None;
+            }
             if *t == StatsTab::Recap && page.recap.is_none() && !page.recap_loading {
                 action = Some(StatsAction::LoadRecap(page.recap_year));
             }
@@ -475,17 +606,38 @@ pub fn view<'a>(
                 )),
         );
     }
+    let show_sort = matches!(
+        page.tab,
+        StatsTab::Tracks | StatsTab::Artists | StatsTab::Albums
+    );
+    let mut tab_right = row().align_center().gap(8.0);
+    if show_sort {
+        tab_right = tab_right.child(sort_bar);
+    }
+    tab_right = tab_right.child(export_bar);
     let tab_row = row()
         .w_full()
+        .wrap()
         .justify_between()
         .align_center()
         .gap(10.0)
         .pad(18.0, 0.0, 18.0, 0.0)
         .child(tab_left)
-        .child(row().align_center().gap(8.0).child(sort_bar).child(export_bar));
+        .child(tab_right);
     root = root.child(tab_row);
 
-    // --- Loading / Empty states ---
+    // --- Cached sorted leaderboards (Overview always stays on Time so Tracks/Artists/Albums toggle never affects it) ---
+    let effective_sort = if page.tab == StatsTab::Overview {
+        SortBy::Time
+    } else {
+        page.sort
+    };
+    if effective_sort != page.cached_sort {
+        let prev = page.sort;
+        page.sort = effective_sort;
+        page.rebuild_sorted();
+        page.sort = prev;
+    }
     let Some(stats) = page.stats.as_ref() else {
         root = root.child(card(
             text("Loading listening stats…", font(14.0, INK_3)),
@@ -509,35 +661,29 @@ pub fn view<'a>(
         return (root, action);
     }
 
-    // --- KPI Hero Strip (shown on Overview) ---
-    let mut songs_sorted = stats.top_songs.clone();
-    let mut artists_sorted = stats.top_artists.clone();
-    let mut albums_sorted = stats.top_albums.clone();
-    match page.sort {
-        SortBy::Time => {
-            songs_sorted.sort_by(|a, b| b.play_time_ms.cmp(&a.play_time_ms).then_with(|| b.plays.cmp(&a.plays)));
-            artists_sorted.sort_by(|a, b| b.play_time_ms.cmp(&a.play_time_ms).then_with(|| b.plays.cmp(&a.plays)));
-            albums_sorted.sort_by(|a, b| b.play_time_ms.cmp(&a.play_time_ms).then_with(|| b.plays.cmp(&a.plays)));
-        }
-        SortBy::Plays => {
-            songs_sorted.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| b.play_time_ms.cmp(&a.play_time_ms)));
-            artists_sorted.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| b.play_time_ms.cmp(&a.play_time_ms)));
-            albums_sorted.sort_by(|a, b| b.plays.cmp(&a.plays).then_with(|| b.play_time_ms.cmp(&a.play_time_ms)));
-        }
-    }
+    // --- Cached sorted leaderboards (rebuilt only on accept_stats or sort toggle) ---
+    let anim_start = *page.anim_start.get_or_insert_with(|| ui.time());
+    let songs_sorted = &page.sorted_songs;
+    let artists_sorted = &page.sorted_artists;
+    let albums_sorted = &page.sorted_albums;
 
     match page.tab {
         StatsTab::Overview => {
-            // Section 1: KPI Strip + Quick Facts
-            root = root.child(kpi_strip(stats));
+            // Opening narrative grounded in real numbers
+            root = root.child(overview_story(stats, artists_sorted, songs_sorted, &page.range.label()));
+
+            // Chapter I: At a Glance
+            root = root.child(section_header("CHAPTER I · AT A GLANCE"));
+            root = root.child(kpi_strip(stats, wide));
             root = root.child(crate::pages::stats_visuals::quick_facts(stats));
 
-            // Section 2: Top Rankings (2 equal columns: Top Artists & Top Tracks)
-            let (artists_el, a_act) = overview_artists(&artists_sorted, page.sort, ui, covers);
+            // Chapter II: Your Favorites (2 equal columns: Top Artists & Top Tracks)
+            root = root.child(section_header("CHAPTER II · YOUR FAVORITES"));
+            let (artists_el, a_act) = overview_artists(&artists_sorted, SortBy::Time, ui, covers);
             if a_act.is_some() {
                 action = a_act;
             }
-            let (tracks_el, t_act) = overview_tracks(&songs_sorted, page.sort, ui, covers);
+            let (tracks_el, t_act) = overview_tracks(&songs_sorted, SortBy::Time, ui, covers);
             if t_act.is_some() {
                 action = t_act;
             }
@@ -557,7 +703,8 @@ pub fn view<'a>(
                     .child(div().w_full().pad(0.0, 0.0, 14.0, 0.0).child(tracks_el));
             }
 
-            // Section 3: Listening Patterns (full-width Heatmap, Cumulative Growth Curve, then 2-col Polar Clock & Weekly Rhythm)
+            // Chapter III: Your Rhythm (full-width Heatmap, Cumulative Growth Curve, then 2-col Polar Clock & Weekly Rhythm)
+            root = root.child(section_header("CHAPTER III · YOUR RHYTHM"));
             if !stats.heatmap.is_empty() {
                 let (hm_el, hm_act) = heatmap_card(ui, covers, &stats.heatmap, &mut page.selected_day);
                 if hm_act.is_some() {
@@ -570,11 +717,11 @@ pub fn view<'a>(
                         .child(hm_el),
                 );
             }
-            if let Some(cum_el) = crate::pages::stats_visuals::cumulative_growth_curve(ui, stats) {
+            if let Some(cum_el) = crate::pages::stats_visuals::cumulative_growth_curve(ui, stats, anim_start) {
                 root = root.child(cum_el);
             }
-            let pol_el = crate::pages::stats_visuals::polar_listening_clock(ui, stats);
-            let wk_el = weekly_rhythm_card(ui, stats);
+            let pol_el = crate::pages::stats_visuals::polar_listening_clock(ui, stats, anim_start);
+            let wk_el = weekly_rhythm_card(ui, stats, anim_start);
             if wide {
                 root = root.child(
                     row()
@@ -591,7 +738,8 @@ pub fn view<'a>(
                     .child(div().w_full().pad(0.0, 0.0, 14.0, 0.0).child(wk_el));
             }
 
-            // Section 4: Taste & Discovery (2-col Decade & Ratio, then 2-col Genres & Top Albums)
+            // Chapter IV: Your Sound (Decade & Ratio, then Genres & Top Albums)
+            root = root.child(section_header("CHAPTER IV · YOUR SOUND"));
             let (dec_el, dec_act) = crate::pages::stats_visuals::music_by_decade(
                 ui,
                 covers,
@@ -599,11 +747,12 @@ pub fn view<'a>(
                 &page.track_years,
                 page.years_loading,
                 &mut page.selected_decade,
+                anim_start,
             );
             if dec_act.is_some() {
                 action = dec_act;
             }
-            let (rat_el, rat_act) = crate::pages::stats_visuals::music_ratio(ui, stats);
+            let (rat_el, rat_act) = crate::pages::stats_visuals::music_ratio(ui, stats, anim_start);
             if rat_act.is_some() {
                 action = rat_act;
             }
@@ -627,7 +776,7 @@ pub fn view<'a>(
             if g_act.is_some() {
                 action = g_act;
             }
-            let (alb_card, alb_act) = albums_mini_card(&albums_sorted, page.sort, ui, covers);
+            let (alb_card, alb_act) = albums_mini_card(&albums_sorted, SortBy::Time, ui, covers);
             if alb_act.is_some() {
                 action = alb_act;
             }
@@ -647,7 +796,8 @@ pub fn view<'a>(
                     .child(div().w_full().pad(0.0, 0.0, 14.0, 0.0).child(alb_card));
             }
 
-            // Section 5: Highlights strip (On Repeat, New Finds, Longest Session, Biggest Day)
+            // Chapter V: Highlights & Milestones
+            root = root.child(section_header("CHAPTER V · HIGHLIGHTS & MILESTONES"));
             let (hl_el, hl_act) = highlights_strip(ui, stats, covers);
             if hl_act.is_some() {
                 action = hl_act;
@@ -694,9 +844,9 @@ pub fn view<'a>(
                     .child(div().grow(1.0).max_w(420.0).child(search_el))
                     .child(limit_bar),
             );
-            let (el, picked) = tracks_tab(&songs_sorted, &page.filter_query, page.list_limit, page.sort, wide, ui, covers);
-            if let Some(s) = picked {
-                action = Some(StatsAction::PlaySong(s));
+            let (el, t_act) = tracks_tab(&songs_sorted, &page.filter_query, page.list_limit, page.sort, wide, ui, covers);
+            if t_act.is_some() {
+                action = t_act;
             }
             root = root.child(el);
         }
@@ -787,11 +937,19 @@ pub fn view<'a>(
 
         StatsTab::Insights => {
             let (ins_el, ins_act) =
-                crate::pages::stats_insights::view(ui, stats, &mut page.insights, wide);
+                crate::pages::stats_insights::view(ui, stats, &mut page.insights, wide, anim_start);
             if ins_act.is_some() {
                 action = ins_act;
             }
             root = root.child(ins_el);
+        }
+
+        StatsTab::Ranks => {
+            let (rk_el, rk_act) = ranks_tab(ui, covers, stats, &mut page.rank_scope);
+            if rk_act.is_some() {
+                action = rk_act;
+            }
+            root = root.child(rk_el);
         }
 
         StatsTab::Recent => {
@@ -825,9 +983,9 @@ pub fn view<'a>(
                     .child(div().grow(1.0).max_w(420.0).child(search_el))
                     .child(limit_bar),
             );
-            let (el, picked) = recent_tab(&stats.recent_plays, &page.filter_query, page.list_limit, ui, covers);
-            if let Some(s) = picked {
-                action = Some(StatsAction::PlaySong(s));
+            let (el, r_act) = recent_tab(&stats.recent_plays, &page.filter_query, page.list_limit, ui, covers);
+            if r_act.is_some() {
+                action = r_act;
             }
             root = root.child(el);
         }
@@ -971,7 +1129,7 @@ fn metric_label(ms: i64, plays: usize, sort: SortBy) -> (String, String) {
 
 // --- KPI Hero Strip ---
 
-fn kpi_strip<'a>(s: &ListeningStats) -> El<'a> {
+fn kpi_strip<'a>(s: &ListeningStats, wide: bool) -> El<'a> {
     let pct_delta = |cur: f64, prev: f64, prev_label: String| -> Option<(String, Color)> {
         if prev <= 0.0 {
             return None;
@@ -1037,20 +1195,36 @@ fn kpi_strip<'a>(s: &ListeningStats) -> El<'a> {
         c
     };
 
-    row()
-        .w_full()
-        .gap(12.0)
-        .pad(0.0, 0.0, 14.0, 0.0)
-        .child(tile("Listening time", format_short_duration(s.total_ms), time_sub))
-        .child(tile("Streams", format!("{}", s.plays), plays_sub))
-        .child(tile("Tracks", format!("{}", s.song_count), tracks_sub))
-        .child(tile("Artists", format!("{}", s.artist_count), artists_sub))
-        .child(tile("Albums", format!("{}", s.album_count), albums_sub))
-        .child(tile(
-            "Best streak",
-            format!("{streak}d"),
-            s.habits.as_ref().map(|h| (format!("{}/{} active days", h.active_days, h.elapsed_days), INK_3)),
-        ))
+    let t_time = tile("Listening time", format_short_duration(s.total_ms), time_sub);
+    let t_plays = tile("Streams", format!("{}", s.plays), plays_sub);
+    let t_tracks = tile("Tracks", format!("{}", s.song_count), tracks_sub);
+    let t_artists = tile("Artists", format!("{}", s.artist_count), artists_sub);
+    let t_albums = tile("Albums", format!("{}", s.album_count), albums_sub);
+    let t_streak = tile(
+        "Best streak",
+        format!("{streak}d"),
+        s.habits.as_ref().map(|h| (format!("{}/{} active days", h.active_days, h.elapsed_days), INK_3)),
+    );
+
+    if wide {
+        row()
+            .w_full()
+            .gap(12.0)
+            .pad(0.0, 0.0, 14.0, 0.0)
+            .child(t_time)
+            .child(t_plays)
+            .child(t_tracks)
+            .child(t_artists)
+            .child(t_albums)
+            .child(t_streak)
+    } else {
+        col()
+            .w_full()
+            .gap(12.0)
+            .pad(0.0, 0.0, 14.0, 0.0)
+            .child(row().w_full().gap(12.0).child(t_time).child(t_plays).child(t_tracks))
+            .child(row().w_full().gap(12.0).child(t_artists).child(t_albums).child(t_streak))
+    }
 }
 
 // --- Overview Top Pick Showcases ---
@@ -1146,7 +1320,7 @@ fn overview_artists<'a>(
         body = body.child(r);
     }
 
-    (card(body), act)
+    (card(body).min_h(310.0), act)
 }
 
 fn overview_tracks<'a>(
@@ -1178,6 +1352,8 @@ fn overview_tracks<'a>(
         let rid = id_at("stats-ov-song", i);
         if ui.clicked(rid) {
             act = Some(StatsAction::PlaySong(s.song.clone()));
+        } else if ui.context_clicked(rid) {
+            act = Some(StatsAction::OpenSongMenu(s.song.clone()));
         }
         let lit = hover(ui, rid);
         let thumb_sz = if i == 0 { 52.0 } else { 38.0 };
@@ -1239,7 +1415,7 @@ fn overview_tracks<'a>(
         body = body.child(r);
     }
 
-    (card(body), act)
+    (card(body).min_h(310.0), act)
 }
 
 // --- Activity Heatmap (GitHub / stats.fm style) ---
@@ -1264,27 +1440,39 @@ fn heatmap_card<'a>(
     let radius = 4.5_f32;
     let chart_h = rows as f32 * cell + (rows - 1) as f32 * gap;
 
-    let hovered = ui.rect(chart_id).and_then(|r| {
+    // keep the MOST RECENT columns visible when the window is narrower than the full grid
+    let visible_cols = ui
+        .rect(chart_id)
+        .map(|r| ((r.w + gap) / step).floor().max(1.0) as usize)
+        .unwrap_or(cols)
+        .min(cols);
+    let col_offset = cols.saturating_sub(visible_cols);
+
+    let hovered = if ui.hovered(chart_id) {
+        ui.rect(chart_id).and_then(|r| {
         let (px, py) = ui.input.pointer?;
         if !r.contains(px, py) || total == 0 {
             return None;
         }
         let lx = px - r.x;
         let ly = py - r.y;
-        let c = (lx / step).floor() as isize;
+        let vc = (lx / step).floor() as isize;
         let rw = (ly / step).floor() as isize;
-        if c < 0 || c as usize >= cols || rw < 0 || rw as usize >= rows {
+        if vc < 0 || vc as usize >= visible_cols || rw < 0 || rw as usize >= rows {
             return None;
         }
         // ignore pointer resting inside the gap between squircles
-        let in_x = lx - c as f32 * step;
+        let in_x = lx - vc as f32 * step;
         let in_y = ly - rw as f32 * step;
         if in_x > cell || in_y > cell {
             return None;
         }
-        let idx = c as usize * rows + rw as usize;
+        let idx = (col_offset + vc as usize) * rows + rw as usize;
         days.get(idx).map(|d| (idx, d.clone()))
-    });
+    })
+    } else {
+        None
+    };
 
     if ui.clicked(chart_id) {
         if let Some((_, d)) = &hovered {
@@ -1334,8 +1522,11 @@ fn heatmap_card<'a>(
             paint(move |p, rect| {
                 for (i, (ms, _)) in days_draw.iter().enumerate() {
                     let c = i / rows;
+                    if c < col_offset {
+                        continue;
+                    }
                     let r = i % rows;
-                    let x = rect.x + c as f32 * step;
+                    let x = rect.x + (c - col_offset) as f32 * step;
                     let y = rect.y + r as f32 * step;
                     if x + cell > rect.x + rect.w + 1.0 {
                         continue;
@@ -1466,7 +1657,7 @@ fn genre_mini_card<'a>(ui: &mut Ui, state: &GenreState) -> (El<'a>, Option<Stats
             let mut hovered_idx: Option<usize> = None;
             for i in 0..slices.len().min(5) {
                 let rid = id_at("stats-ov-gen", i);
-                if ui.rect(rid).is_some_and(|r| ui.input.pointer.is_some_and(|(px, py)| r.contains(px, py))) {
+                if ui.hovered(rid) {
                     hovered_idx = Some(i);
                 }
                 if ui.clicked(rid) {
@@ -1542,7 +1733,7 @@ fn genre_mini_card<'a>(ui: &mut Ui, state: &GenreState) -> (El<'a>, Option<Stats
         }
     }
 
-    (card(body), act)
+    (card(body).min_h(224.0), act)
 }
 
 fn albums_mini_card<'a>(
@@ -1606,96 +1797,103 @@ fn albums_mini_card<'a>(
             body = body.child(r);
         }
     }
-    (card(body), act)
+    (card(body).min_h(224.0), act)
 }
 
-fn weekly_rhythm_card<'a>(ui: &mut Ui, s: &ListeningStats) -> El<'a> {
+fn weekly_rhythm_card<'a>(ui: &mut Ui, s: &ListeningStats, anim_start: f32) -> El<'a> {
     let best_wd = s.weekday_ms.iter().enumerate().max_by_key(|(_, &v)| v).map(|(i, _)| i).unwrap_or(0);
     let total_wd: i64 = s.weekday_ms.iter().sum();
     let avg_wd = total_wd / 7;
     let day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    let short = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+    let short = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
     let chart_id = id("stats-ov-wd");
     let max_v = s.weekday_ms.iter().copied().max().unwrap_or(0).max(60_000) as f32;
-    let grow = ui.anim(id("stats-wd-grow"), 1.0, 0.55, crate::ui::Curve::Ios);
+    let grow = grow_progress(ui, anim_start, 0.55);
+    let axis_w = 28.0_f32;
 
-    let hovered_idx = ui.rect(chart_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) {
-            return None;
-        }
-        let slot = r.w / 7.0;
-        let idx = ((px - r.x) / slot).floor() as isize;
-        Some(idx.clamp(0, 6) as usize)
-    });
+    let hovered_idx = if ui.hovered(chart_id) {
+        ui.rect(chart_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) || px < r.x + axis_w {
+                return None;
+            }
+            let gw = (r.w - axis_w).max(1.0);
+            let slot = gw / 7.0;
+            let idx = ((px - (r.x + axis_w)) / slot).floor() as isize;
+            Some(idx.clamp(0, 6) as usize)
+        })
+    } else {
+        None
+    };
     let shown = hovered_idx.unwrap_or(best_wd);
     let values = s.weekday_ms;
 
     let bars = paint(move |p, rect| {
         let scene: &mut Scene = p.scene;
-        let top = rect.y + 20.0;
+        let top = rect.y + 12.0;
         let bottom = rect.y + rect.h - 22.0;
         let chart_h = (bottom - top).max(1.0);
-        let slot = rect.w / 7.0;
-        let bar_w = (slot * 0.52).min(38.0);
-
-        // baseline + subtle dashed average line
-        scene.fill(Rect::new(rect.x, bottom, rect.w, 1.0), 0.0, GRID);
-        if avg_wd > 0 {
-            let avg_y = bottom - (avg_wd as f32 / max_v) * chart_h;
-            let mut dx = 0.0;
-            while dx < rect.w {
-                scene.fill(Rect::new(rect.x + dx, avg_y, 5.0_f32.min(rect.w - dx), 1.0), 0.0, Color::hex(0x363636));
-                dx += 10.0;
-            }
-        }
+        let plot_x = rect.x + axis_w;
+        let plot_w = (rect.w - axis_w).max(1.0);
+        let slot = plot_w / 7.0;
+        let bar_w = (slot * 0.54).clamp(10.0, 32.0);
+        let bar_r = (bar_w * 0.34).min(9.0);
 
         let lbl_style = font(10.0, INK_3);
-        let val_style = font(10.0, INK_2);
+        let y_style = font(10.0, INK_3);
+        // 4 evenly spaced dashed horizontal gridlines + Y-axis labels matching the reference
+        for gi in 0..=4usize {
+            let frac = gi as f32 / 4.0;
+            let gy = bottom - chart_h * frac;
+            let mut dx = 0.0;
+            while dx < plot_w {
+                scene.fill(Rect::new(plot_x + dx, gy, 4.0_f32.min(plot_w - dx), 1.0), 0.0, Color::hex(0x26282B));
+                dx += 9.0;
+            }
+            let hrs = (max_v / 3_600_000.0) * frac;
+            let y_lbl = if gi == 0 {
+                "0".to_string()
+            } else if hrs >= 1.0 {
+                format!("{hrs:.0}h")
+            } else {
+                format!("{:.0}m", hrs * 60.0)
+            };
+            scene.text(p.text, &y_lbl, rect.x, gy - 6.0, &y_style);
+        }
+
+        let teal = Color::hex(0x0F7E89);
+        let track_col = Color::hex(0x181B1E);
         for (i, &v) in values.iter().enumerate() {
             let h = (v.max(0) as f32 / max_v) * chart_h * grow;
-            let bx = rect.x + slot * i as f32 + (slot - bar_w) * 0.5;
+            let bx = plot_x + slot * i as f32 + (slot - bar_w) * 0.5;
             let is_peak = i == best_wd;
             let is_hov = hovered_idx == Some(i);
-            let bar_col = if is_hov {
-                INK
-            } else if is_peak {
-                ACCENT
-            } else {
-                BAR_REST
-            };
-            if h > 1.0 {
-                let fill = if is_peak && !is_hov {
-                    Fill::Linear {
-                        from: (bx, bottom - h),
-                        to: (bx, bottom),
-                        start: ACCENT,
-                        end: ACCENT.with_alpha(0.45),
-                    }
+            let dimmed = hovered_idx.is_some() && !is_hov;
+            // full-height soft rounded pill track behind every bar
+            scene.fill(Rect::new(bx, top, bar_w, chart_h), bar_r, track_col);
+            // solid clean pill bar rounded on BOTH top and bottom
+            if h > 2.0 {
+                let draw_h = h.max(bar_r * 1.4).min(chart_h);
+                let col = if is_hov {
+                    teal.lerp(INK, 0.22)
+                } else if dimmed {
+                    teal.with_alpha(0.32)
+                } else if is_peak {
+                    teal.lerp(Color::hex(0x22C5CF), 0.28)
                 } else {
-                    Fill::Solid(bar_col)
+                    teal
                 };
-                scene.fill(Rect::new(bx, bottom - h, bar_w, h), 6.0, fill);
-                let sq = h.min(6.0);
-                scene.fill(Rect::new(bx, bottom - sq, bar_w, sq), 0.0, if is_peak && !is_hov { ACCENT.with_alpha(0.45) } else { bar_col });
-            }
-            // duration label right above bar on hover or peak
-            if (is_peak || is_hov) && v > 0 {
-                let vl = format!("{}h", format_hours_decimal(v));
-                let (tw, _) = p.text.measure(&vl, &val_style);
-                let sty = font(10.0, if is_hov { INK } else { ACCENT });
-                scene.text(p.text, &vl, bx + (bar_w - tw) * 0.5, (bottom - h - 15.0).max(rect.y), &sty);
+                scene.fill(Rect::new(bx, bottom - draw_h, bar_w, draw_h), bar_r, col);
             }
             // weekday label under baseline
             let (lw, _) = p.text.measure(short[i], &lbl_style);
-            let lcol = if is_hov || is_peak { INK } else { INK_3 };
-            let lsty = font(10.0, lcol);
-            scene.text(p.text, short[i], rect.x + slot * i as f32 + (slot - lw) * 0.5, bottom + 6.0, &lsty);
+            let lsty = font(10.5, if is_hov || is_peak { INK } else { INK_3 });
+            scene.text(p.text, short[i], plot_x + slot * i as f32 + (slot - lw) * 0.5, bottom + 6.0, &lsty);
         }
     })
     .id(chart_id)
     .w_full()
-    .h(146.0);
+    .h(152.0);
 
     let footer = row()
         .w_full()
@@ -1800,25 +1998,6 @@ fn highlights_strip<'a>(ui: &mut Ui, s: &ListeningStats, covers: &mut Covers<'_>
             th,
         ));
     }
-    if s.new_song_count > 0 && s.new_song_count < s.song_count {
-        let nid = id("stats-hl-new");
-        if ui.clicked(nid) {
-            if let Some(first_new) = s.new_songs.first() {
-                act = Some(StatsAction::PlaySong(first_new.song.clone()));
-            }
-        }
-        let share = if s.total_ms > 0 { s.new_ms * 100 / s.total_ms } else { 0 };
-        let th = s.new_songs.first().and_then(|n| (!n.thumbnail_url.is_empty()).then(|| covers.get(&n.thumbnail_url, 44.0, 44.0)).flatten());
-        items.push(click_tile(
-            ui,
-            nid,
-            "NEW DISCOVERIES · CLICK TO PLAY",
-            format!("{} new songs", s.new_song_count),
-            format!("{share}% of listening time"),
-            INK_2,
-            th,
-        ));
-    }
     if let Some(h) = &s.habits {
         items.push(card(
             col()
@@ -1835,7 +2014,7 @@ fn highlights_strip<'a>(ui: &mut Ui, s: &ListeningStats, covers: &mut Covers<'_>
         items.push(card(
             col()
                 .gap(2.0)
-                .child(text("BIGGEST DAY", font(11.0, INK_3)))
+                .child(text("BIGGEST DAY (TIME)", font(11.0, INK_3)))
                 .child(text(format_short_duration(h.biggest_day_ms), bold(18.0, INK)))
                 .child(text(
                     h.biggest_day.map(short_date).unwrap_or_default(),
@@ -1861,7 +2040,7 @@ fn tracks_tab<'a>(
     wide: bool,
     ui: &mut Ui,
     covers: &mut Covers<'_>,
-) -> (El<'a>, Option<SongItem>) {
+) -> (El<'a>, Option<StatsAction>) {
     let mut picked = None;
     let q = query.trim().to_lowercase();
     let best = songs
@@ -1873,12 +2052,29 @@ fn tracks_tab<'a>(
     let mut body = col().w_full().gap(14.0);
 
     // Podium for top 3 (only when not filtering)
+    if q.is_empty() {
+        if let Some(top) = songs.first() {
+            let share = if songs.iter().map(|s| s.plays).sum::<usize>() > 0 {
+                let total_p: usize = songs.iter().map(|s| s.plays).sum();
+                (top.plays as f32 / total_p as f32 * 100.0).round() as i32
+            } else {
+                0
+            };
+            body = body.child(story_banner(
+                "MOST PLAYED TRACK",
+                format!("\"{}\" by {} led this chapter.", top.title, top.artist_name),
+                format!("{} plays · {} · {share}% of your listed streams", top.plays, format_short_duration(top.play_time_ms)),
+            ));
+        }
+    }
     if q.is_empty() && wide && songs.len() >= 3 {
         let mut pod = row().w_full().gap(12.0).align_start();
         for (i, s) in songs.iter().take(3).enumerate() {
             let pid = id_at("stats-tr-pod", i);
             if ui.clicked(pid) {
-                picked = Some(s.song.clone());
+                picked = Some(StatsAction::PlaySong(s.song.clone()));
+            } else if ui.context_clicked(pid) {
+                picked = Some(StatsAction::OpenSongMenu(s.song.clone()));
             }
             let lit = hover(ui, pid);
             let thumb = (!s.thumbnail_url.is_empty()).then(|| covers.get(&s.thumbnail_url, 64.0, 64.0)).flatten();
@@ -1928,7 +2124,9 @@ fn tracks_tab<'a>(
         shown_any = true;
         let rid = id_at("stats-tr-row", i);
         if ui.clicked(rid) {
-            picked = Some(s.song.clone());
+            picked = Some(StatsAction::PlaySong(s.song.clone()));
+        } else if ui.context_clicked(rid) {
+            picked = Some(StatsAction::OpenSongMenu(s.song.clone()));
         }
         let lit = hover(ui, rid);
         let thumb = (!s.thumbnail_url.is_empty()).then(|| covers.get(&s.thumbnail_url, 38.0, 38.0)).flatten();
@@ -1995,6 +2193,21 @@ fn artists_tab<'a>(
 
     let mut body = col().w_full().gap(14.0);
 
+    if q.is_empty() {
+        if let Some(top) = artists.first() {
+            let total_ms: i64 = artists.iter().map(|a| a.play_time_ms).sum();
+            let share = if total_ms > 0 {
+                (top.play_time_ms as f32 / total_ms as f32 * 100.0).round() as i32
+            } else {
+                0
+            };
+            body = body.child(story_banner(
+                "MOST PLAYED ARTIST",
+                format!("{} set the soundtrack for this period.", top.name),
+                format!("{} plays · {} · {share}% of your listening time", top.plays, format_short_duration(top.play_time_ms)),
+            ));
+        }
+    }
     if q.is_empty() && wide && artists.len() >= 3 {
         let mut pod = row().w_full().gap(12.0).align_start();
         for (i, a) in artists.iter().take(3).enumerate() {
@@ -2120,6 +2333,15 @@ fn albums_tab<'a>(
         .max(1) as f32;
 
     let mut body = col().w_full().gap(14.0);
+    if q.is_empty() {
+        if let Some(top) = albums.first() {
+            body = body.child(story_banner(
+                "MOST PLAYED ALBUM",
+                format!("You kept returning to \"{}\" by {}.", top.title, top.artist_name),
+                format!("{} plays · {}", top.plays, format_short_duration(top.play_time_ms)),
+            ));
+        }
+    }
     if q.is_empty() && wide && albums.len() >= 3 {
         let mut pod = row().w_full().gap(12.0).align_start();
         for (i, alb) in albums.iter().take(3).enumerate() {
@@ -2309,12 +2531,20 @@ fn genres_tab<'a>(
                     .child(text(format!("{artists_line} · Click to view tracks"), font(11.5, INK_3).lines(1)));
 
                 if is_sel {
-                    let artist_keys: Vec<String> = g.top_artists.iter().map(|n| n.trim().to_lowercase()).collect();
+                    let artist_keys: std::collections::HashSet<String> = g
+                        .top_artists
+                        .iter()
+                        .map(|n| mochy_core::stats::artist_key(n))
+                        .filter(|k| !k.is_empty())
+                        .collect();
                     let matched: Vec<&StatSong> = songs
                         .iter()
                         .filter(|s| {
-                            let sa = s.artist_name.to_lowercase();
-                            artist_keys.iter().any(|ak| !ak.is_empty() && sa.contains(ak))
+                            if !s.song.artists.is_empty() {
+                                s.song.artists.iter().any(|a| artist_keys.contains(&mochy_core::stats::artist_key(&a.name)))
+                            } else {
+                                artist_keys.contains(&mochy_core::stats::artist_key(&s.artist_name))
+                            }
                         })
                         .take(10)
                         .collect();
@@ -2384,7 +2614,7 @@ fn recent_tab<'a>(
     limit: usize,
     ui: &mut Ui,
     covers: &mut Covers<'_>,
-) -> (El<'a>, Option<SongItem>) {
+) -> (El<'a>, Option<StatsAction>) {
     let mut picked = None;
     let q = query.trim().to_lowercase();
     let now = now_epoch_ms();
@@ -2417,7 +2647,9 @@ fn recent_tab<'a>(
         shown_any = true;
         let rid = id_at("stats-rec-row", i);
         if ui.clicked(rid) {
-            picked = Some(rp.song.clone());
+            picked = Some(StatsAction::PlaySong(rp.song.clone()));
+        } else if ui.context_clicked(rid) {
+            picked = Some(StatsAction::OpenSongMenu(rp.song.clone()));
         }
         let lit = hover(ui, rid);
         let thumb = (!rp.thumbnail_url.is_empty()).then(|| covers.get(&rp.thumbnail_url, 38.0, 38.0)).flatten();
@@ -2536,4 +2768,274 @@ fn short_date(date: NaiveDate) -> String {
     } else {
         s
     }
+}
+
+// --- Ranks Tab (score = 18*sqrt(plays) + 12*sqrt(mins) + depth bonus) ---
+
+fn tier_color(tier: &str) -> Color {
+    match tier {
+        "S+" => Color::hex(0x88FF76),
+        "S" => Color::hex(0x5EE0B6),
+        "A" => Color::hex(0x4B9BFF),
+        "B" => Color::hex(0xC58BFF),
+        "C" => Color::hex(0xF5B041),
+        _ => INK_3,
+    }
+}
+
+fn ranks_tab<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    s: &ListeningStats,
+    scope: &mut RankScope,
+) -> (El<'a>, Option<StatsAction>) {
+    use mochy_core::library::{rank_score, rank_tier_percentile};
+    let mut act = None;
+    let mut root = col().w_full().gap(14.0);
+
+    root = root.child(story_banner(
+        "RANK SYSTEM",
+        "Score = 18√plays + 12√mins + depth bonus".to_string(),
+        "Ranked by score and tiered by percentile so S+/S/A stay equally fair on 7D vs. All time and Songs vs. Artists vs. Albums.".to_string(),
+    ));
+
+    let s_songs = id("stats-rk-songs");
+    let s_artists = id("stats-rk-artists");
+    let s_albums = id("stats-rk-albums");
+    if ui.clicked(s_songs) {
+        *scope = RankScope::Songs;
+    }
+    if ui.clicked(s_artists) {
+        *scope = RankScope::Artists;
+    }
+    if ui.clicked(s_albums) {
+        *scope = RankScope::Albums;
+    }
+    let scope_bar = row()
+        .radius(999.0)
+        .bg(CHIP_BG)
+        .stroke(1.0, CARD_BORDER)
+        .pad(3.0, 3.0, 3.0, 3.0)
+        .gap(2.0)
+        .child(seg_pill(ui, s_songs, "Songs", *scope == RankScope::Songs))
+        .child(seg_pill(ui, s_artists, "Artists", *scope == RankScope::Artists))
+        .child(seg_pill(ui, s_albums, "Albums", *scope == RankScope::Albums));
+    root = root.child(row().w_full().child(scope_bar));
+
+    let mut table = col().w_full().gap(6.0);
+    match *scope {
+        RankScope::Songs => {
+            let mut items: Vec<(f32, &StatSong)> = s
+                .top_songs
+                .iter()
+                .map(|t| (rank_score(t.plays, t.play_time_ms), t))
+                .collect();
+            items.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.1.plays.cmp(&a.1.plays))
+                    .then_with(|| b.1.play_time_ms.cmp(&a.1.play_time_ms))
+                    .then_with(|| a.1.title.cmp(&b.1.title))
+            });
+            let total = items.len();
+            let max_s = items.first().map(|x| x.0).unwrap_or(1.0).max(1.0);
+            for (i, (score, song)) in items.into_iter().take(100).enumerate() {
+                let tier = rank_tier_percentile(i + 1, total);
+                let tc = tier_color(tier);
+                let rid = id_at("stats-rk-s", i);
+                if ui.clicked(rid) {
+                    act = Some(StatsAction::PlaySong(song.song.clone()));
+                } else if ui.context_clicked(rid) {
+                    act = Some(StatsAction::OpenSongMenu(song.song.clone()));
+                }
+                let lit = hover(ui, rid);
+                let thumb = (!song.thumbnail_url.is_empty())
+                    .then(|| covers.get(&song.thumbnail_url, 38.0, 38.0))
+                    .flatten();
+                table = table.child(rank_row(
+                    rid, lit, i, tier, tc, thumb, 7.0,
+                    song.title.clone(), song.artist_name.clone(),
+                    score, score / max_s, song.plays, song.play_time_ms,
+                ));
+            }
+        }
+        RankScope::Artists => {
+            let mut items: Vec<(f32, &StatArtist)> = s
+                .top_artists
+                .iter()
+                .map(|a| (rank_score(a.plays, a.play_time_ms), a))
+                .collect();
+            items.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.1.plays.cmp(&a.1.plays))
+                    .then_with(|| b.1.play_time_ms.cmp(&a.1.play_time_ms))
+                    .then_with(|| a.1.name.cmp(&b.1.name))
+            });
+            let total = items.len();
+            let max_s = items.first().map(|x| x.0).unwrap_or(1.0).max(1.0);
+            for (i, (score, artist)) in items.into_iter().take(100).enumerate() {
+                let tier = rank_tier_percentile(i + 1, total);
+                let tc = tier_color(tier);
+                let rid = id_at("stats-rk-a", i);
+                let clickable = artist.id.is_some();
+                if clickable && ui.clicked(rid) {
+                    if let Some(aid) = &artist.id {
+                        act = Some(StatsAction::OpenArtist(aid.clone(), artist.name.clone()));
+                    }
+                }
+                let lit = if clickable { hover(ui, rid) } else { 0.0 };
+                let thumb = artist.thumbnail_url.as_deref().and_then(|u| covers.get(u, 38.0, 38.0));
+                table = table.child(rank_row(
+                    rid, lit, i, tier, tc, thumb, 999.0,
+                    artist.name.clone(),
+                    format!("{} play{}", artist.plays, if artist.plays == 1 { "" } else { "s" }),
+                    score, score / max_s, artist.plays, artist.play_time_ms,
+                ));
+            }
+        }
+        RankScope::Albums => {
+            let mut items: Vec<(f32, &StatAlbum)> = s
+                .top_albums
+                .iter()
+                .map(|a| (rank_score(a.plays, a.play_time_ms), a))
+                .collect();
+            items.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.1.plays.cmp(&a.1.plays))
+                    .then_with(|| b.1.play_time_ms.cmp(&a.1.play_time_ms))
+                    .then_with(|| a.1.title.cmp(&b.1.title))
+            });
+            let total = items.len();
+            let max_s = items.first().map(|x| x.0).unwrap_or(1.0).max(1.0);
+            for (i, (score, album)) in items.into_iter().take(100).enumerate() {
+                let tier = rank_tier_percentile(i + 1, total);
+                let tc = tier_color(tier);
+                let rid = id_at("stats-rk-b", i);
+                let clickable = album.id.starts_with("MPREb_");
+                if clickable && ui.clicked(rid) {
+                    act = Some(StatsAction::OpenAlbum(Opened {
+                        id: CollectionId::Album(album.id.clone()),
+                        title: album.title.clone(),
+                        cover: album.thumbnail_url.clone(),
+                    }));
+                }
+                let lit = if clickable { hover(ui, rid) } else { 0.0 };
+                let thumb = album.thumbnail_url.as_deref().and_then(|u| covers.get(u, 38.0, 38.0));
+                table = table.child(rank_row(
+                    rid, lit, i, tier, tc, thumb, 8.0,
+                    album.title.clone(), album.artist_name.clone(),
+                    score, score / max_s, album.plays, album.play_time_ms,
+                ));
+            }
+        }
+    }
+
+    (root.child(card(table)).child(tier_guide_card()), act)
+}
+
+fn tier_guide_card<'a>() -> El<'a> {
+    let rows: [(&'static str, &'static str, &'static str, &'static str); 6] = [
+        ("S+", "Top 2%", "Absolute favorites", "#1 or top 2% in this scope"),
+        ("S", "Top 10%", "Heavy favorites", "Top 3–10% by score"),
+        ("A", "Top 25%", "Core rotation", "Top 11–25% by score"),
+        ("B", "Top 50%", "Regular picks", "Top 26–50% by score"),
+        ("C", "Top 75%", "Casual repeats", "Top 51–75% by score"),
+        ("D", "Bottom 25%", "Occasional plays", "Remaining 25%"),
+    ];
+    let mut list = col()
+        .w_full()
+        .gap(6.0)
+        .child(text("TIER GUIDE · PERCENTILE-BASED", bold(10.5, ACCENT).tracking(0.08).lines(1)))
+        .child(
+            text(
+                "Tiers scale automatically with your library size and selected timeframe. Depth bonus adds up to +10 points.",
+                font(11.5, INK_3).lines(1),
+            )
+            .pad(0.0, 0.0, 4.0, 0.0),
+        );
+    for (tier, range, meaning, example) in rows {
+        let tc = tier_color(tier);
+        let badge = row()
+            .w(34.0)
+            .h(22.0)
+            .radius(6.0)
+            .center()
+            .no_shrink()
+            .bg(tc.with_alpha(0.16))
+            .stroke(1.0, tc.with_alpha(0.45))
+            .child(text(tier, bold(11.0, tc).lines(1)));
+        list = list.child(
+            row()
+                .w_full()
+                .align_center()
+                .gap(12.0)
+                .radius(9.0)
+                .bg(TILE_BG)
+                .pad(8.0, 12.0, 8.0, 12.0)
+                .child(badge)
+                .child(text(range, bold(12.0, INK_2).lines(1)).w(74.0).no_shrink())
+                .child(text(meaning, font(12.5, INK).lines(1)).grow(1.0).min_w(0.0))
+                .child(text(example, font(11.5, INK_3).lines(1)).no_shrink()),
+        );
+    }
+    card(list)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rank_row<'a>(
+    rid: Id,
+    lit: f32,
+    idx: usize,
+    tier: &'static str,
+    tc: Color,
+    thumb: Option<ImageId>,
+    radius: f32,
+    title: String,
+    subtitle: String,
+    score: f32,
+    frac: f32,
+    plays: usize,
+    play_time_ms: i64,
+) -> El<'a> {
+    let badge = row()
+        .w(32.0)
+        .h(22.0)
+        .radius(6.0)
+        .center()
+        .no_shrink()
+        .bg(tc.with_alpha(0.16))
+        .stroke(1.0, tc.with_alpha(0.45))
+        .child(text(tier, bold(11.0, tc).lines(1)));
+    row()
+        .id(rid)
+        .w_full()
+        .align_center()
+        .gap(12.0)
+        .radius(10.0)
+        .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+        .pad(7.0, 12.0, 7.0, 8.0)
+        .child(text_raw(format!("#{}", idx + 1), bold(12.5, if idx == 0 { ACCENT } else { INK_3 }).lines(1)).w(34.0).no_shrink())
+        .child(badge)
+        .child(thumb_box(thumb, 38.0, 38.0, radius))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(text(title, bold(13.5, INK).lines(1)))
+                .child(text(subtitle, font(11.5, INK_3).lines(1)))
+                .child(share_bar(frac, idx == 0, 2.5)),
+        )
+        .child(
+            col()
+                .align_end()
+                .no_shrink()
+                .child(text(format!("{score:.1}"), bold(14.0, tc).lines(1)))
+                .child(text(
+                    format!("{plays}× · {}", format_short_duration(play_time_ms)),
+                    font(11.0, INK_3).lines(1),
+                )),
+        )
 }

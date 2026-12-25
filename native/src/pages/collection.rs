@@ -93,7 +93,7 @@ impl CollectionPage {
 
     // playing is the song playing now, if any, so its row and the play pill can show it
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, playing: Option<&str>, sounding: bool, drag: &Reorder) -> (El<'a>, Action) {
+    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, playing: Option<&str>, sounding: bool, drag: &Reorder, stat: Option<&mochy_core::library::EntityStat>) -> (El<'a>, Action) {
         let mut action = Action::None;
         if ui.clicked(id("collection-back")) {
             action = Action::Back;
@@ -208,8 +208,10 @@ impl CollectionPage {
             .child(back_btn.margin(0.0, 0.0, 16.0, 0.0))
             .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
 
-        let head_h = frame.top + hero_block_h + 2.0 + 30.0 + 2.0;
-        let view = self.rows(ui, covers, frame, hero_block, head_h, area.h, show_album, album_w, playing, drag, &mut action);
+        let active_stat = stat.filter(|s| s.plays > 0 && matches!(self.opened.id, CollectionId::Album(_)));
+        let stat_h = if active_stat.is_some() { 70.0 } else { 0.0 };
+        let head_h = frame.top + hero_block_h + stat_h + 2.0 + 30.0 + 2.0;
+        let view = self.rows(ui, covers, frame, hero_block, active_stat, head_h, area.h, show_album, album_w, playing, drag, &mut action);
         (view, action)
     }
 
@@ -220,6 +222,7 @@ impl CollectionPage {
         covers: &mut Covers<'_>,
         frame: &Frame,
         hero_block: El<'a>,
+        stat: Option<&mochy_core::library::EntityStat>,
         head_h: f32,
         viewport_h: f32,
         show_album: bool,
@@ -236,6 +239,7 @@ impl CollectionPage {
             .gap(2.0)
             .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
             .child(hero_block)
+            .child_opt(stat.map(album_stats_strip))
             .child(header(show_album, album_w, self.editable));
         match &self.loaded {
             None => {
@@ -364,4 +368,46 @@ fn header<'a>(show_album: bool, album_w: f32, editable: bool) -> El<'a> {
 fn clock(seconds: i64) -> String {
     let s = seconds.max(0);
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn album_stats_strip<'a>(st: &mochy_core::library::EntityStat) -> El<'a> {
+    let now = mochy_core::stats::now_epoch_ms();
+    let dur = mochy_core::stats::format_short_duration(st.play_time_ms);
+    let last = st
+        .last_played_at
+        .map(|t| mochy_core::stats::format_relative_time(t, now))
+        .unwrap_or_else(|| "—".into());
+    let first = st
+        .first_played_at
+        .map(|t| mochy_core::stats::format_relative_time(t, now))
+        .unwrap_or_else(|| "—".into());
+    let cell = |label: &'static str, value: String, hi: bool| -> El<'a> {
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(1.0)
+            .child(text(label, font(10.5, TEXT_TERTIARY).lines(1)))
+            .child(text(value, bold(15.0, if hi { ACCENT } else { TEXT }).lines(1)))
+    };
+    row()
+        .w_full()
+        .h(58.0)
+        .no_shrink()
+        .radius(12.0)
+        .bg(SURFACE)
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(10.0, 16.0, 10.0, 16.0)
+        .margin(0.0, 0.0, 10.0, 0.0)
+        .gap(14.0)
+        .align_center()
+        .child(cell(
+            "RANK",
+            if st.rank > 0 { format!("#{} · {}", st.rank, st.tier) } else { st.tier.clone() },
+            true,
+        ))
+        .child(cell("SCORE", format!("{:.1}", st.score), false))
+        .child(cell("PLAYS", format!("{}", st.plays), false))
+        .child(cell("LISTENING TIME", dur, false))
+        .child(cell("LAST PLAYED", last, false))
+        .child(cell("FIRST PLAYED", first, false))
 }

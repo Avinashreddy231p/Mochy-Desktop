@@ -397,6 +397,14 @@ pub struct FirstScrobble {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DailyTotal {
+    pub date: NaiveDate,
+    pub play_time_ms: i64,
+    pub plays: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ListeningStats {
     pub range: StatsRange,
     pub period_start: NaiveDate,
@@ -416,6 +424,14 @@ pub struct ListeningStats {
     pub recent_plays: Vec<RecentPlay>,
     // daily activity heatmap across the period (or last 182 days on AllTime / Year)
     pub heatmap: Vec<HeatmapDay>,
+    // full-period daily totals (never capped at 182 days) for velocity chart
+    #[serde(default)]
+    pub daily_totals: Vec<DailyTotal>,
+    // busiest day by play count across the entire period (not just the 182-day heatmap)
+    #[serde(default)]
+    pub busiest_day_plays: usize,
+    #[serde(default)]
+    pub busiest_day_plays_date: Option<NaiveDate>,
     // listening time per weekday, Monday first
     pub weekday_ms: [i64; 7],
     // listening time per hour of the day, 0..23
@@ -634,7 +650,13 @@ where
             *prev_day_plays.entry(d).or_insert(0) += 1;
             if let Some(entry) = songs.get(&ev.song_id) {
                 for artist in &entry.item.artists {
-                    let k = artist_key(&artist.name);
+                    let k = artist
+                        .id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("id:{s}"))
+                        .unwrap_or_else(|| artist_key(&artist.name));
                     if !k.is_empty() {
                         prev_artists.insert(k);
                     }
@@ -778,13 +800,24 @@ where
         }
         let mut seen_keys: HashSet<String> = HashSet::new();
         for artist in &entry.item.artists {
-            let key = artist_key(&artist.name);
-            if key.is_empty() || !seen_keys.insert(key.clone()) {
+            let name = artist.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            // prefer YouTube channel ID so renamed artists (e.g. "Purnachary" / "Poorna Chary") merge cleanly
+            let key = artist
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("id:{s}"))
+                .unwrap_or_else(|| artist_key(name));
+            if !seen_keys.insert(key.clone()) {
                 continue;
             }
             let acc = per_artist.entry(key).or_insert_with(|| ArtistAcc {
                 id: artist.id.clone(),
-                name: artist.name.trim().to_string(),
+                name: name.to_string(),
                 thumb: None,
                 ms: 0,
                 plays: 0,
@@ -1047,6 +1080,24 @@ where
         }
     }
 
+    // full-period daily totals (not capped at 182 days)
+    let vel_end = (end - Duration::days(1)).min(today.max(start));
+    let vel_days = ((vel_end - start).num_days() + 1).max(1) as usize;
+    let mut daily_totals = Vec::with_capacity(vel_days);
+    for i in 0..vel_days {
+        let d = start + Duration::days(i as i64);
+        daily_totals.push(DailyTotal {
+            date: d,
+            play_time_ms: day_ms.get(&d).copied().unwrap_or(0),
+            plays: day_plays.get(&d).copied().unwrap_or(0),
+        });
+    }
+    let (busiest_day_plays_date, busiest_day_plays) = day_plays
+        .iter()
+        .max_by_key(|(_, &c)| c)
+        .map(|(&d, &c)| (Some(d), c))
+        .unwrap_or((None, 0));
+
     ListeningStats {
         range,
         period_start: start,
@@ -1061,6 +1112,9 @@ where
         top_albums,
         recent_plays,
         heatmap,
+        daily_totals,
+        busiest_day_plays,
+        busiest_day_plays_date,
         weekday_ms,
         hour_ms,
         hour_plays,

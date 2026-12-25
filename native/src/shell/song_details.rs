@@ -150,9 +150,10 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, page: Page, song: &SongI
     let normalize = shell.settings.normalize_volume;
     let steered = steered_stream(shell, song);
     let shell_steering = shell.steered().is_some();
+    let song_stat = shell.library.snapshot().and_then(|s| s.song_stats.get(&song.id)).cloned();
     let mut covers = shell.covers(scale);
     match page {
-        Page::SongDetails => build_details(ui, &mut covers, song, &about, source, has_stream(shell_steering, &steered, &stream_meta), show_back),
+        Page::SongDetails => build_details(ui, &mut covers, song, &about, source, has_stream(shell_steering, &steered, &stream_meta), show_back, song_stat.as_ref()),
         Page::AboutSong => build_about(ui, &mut covers, song, &about, source),
         Page::AboutSource => build_about_source(ui, &about, source),
         Page::StreamInfo => match &steered {
@@ -200,6 +201,7 @@ fn build_details<'a>(
     picked: AboutSource,
     has_stream: bool,
     show_back: bool,
+    song_stat: Option<&mochy_core::library::EntityStat>,
 ) -> (Vec<El<'a>>, f32) {
     let preview_src = about.preview_source(picked);
     let preview_done = about.done_for(preview_src);
@@ -261,6 +263,49 @@ fn build_details<'a>(
     }
     body.push(song_header(covers, song));
     est += 48.0 + 8.0;
+    if let Some(st) = song_stat.filter(|s| s.plays > 0) {
+        let now = mochy_core::stats::now_epoch_ms();
+        let dur = mochy_core::stats::format_short_duration(st.play_time_ms);
+        let last = st
+            .last_played_at
+            .map(|t| mochy_core::stats::format_relative_time(t, now))
+            .unwrap_or_else(|| "—".into());
+        let cell = |label: &'static str, value: String| -> El<'a> {
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text(label, font(10.0, MUTED).lines(1)))
+                .child(text(value, bold(13.5, TEXT).lines(1)))
+        };
+        body.push(
+            col()
+                .w_full()
+                .pad(10.0, 13.0, 10.0, 13.0)
+                .gap(8.0)
+                .radius(14.0)
+                .bg(TILE)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .child(cell(
+                            "RANK (ALL-TIME)",
+                            if st.rank > 0 { format!("#{} · {}", st.rank, st.tier) } else { st.tier.clone() },
+                        ))
+                        .child(cell("SCORE", format!("{:.1}", st.score))),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .child(cell("PLAYS", format!("{}", st.plays)))
+                        .child(cell("TIME", dur))
+                        .child(cell("LAST PLAYED", last)),
+                ),
+        );
+        est += 92.0 + 8.0;
+    }
     body.push(preview_card);
     est += 108.0 + 8.0;
     if nav_rows > 0 {

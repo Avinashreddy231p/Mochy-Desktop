@@ -1056,6 +1056,7 @@ impl Backend {
                                 }
                                 Request::RecordPlay { song, at } => {
                                     library.record_play(downloads::original_song(song), at).await?;
+                                    let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
                                     None
                                 }
                                 Request::CheckpointListen(mut pending) => {
@@ -1069,6 +1070,7 @@ impl Backend {
                                 }
                                 Request::RecordListen { song, started_ms, listened_ms } => {
                                     library.record_listen(downloads::original_song(song), started_ms, listened_ms).await?;
+                                    let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
                                     None
                                 }
                                 Request::GetSettings => Some(Reply::Settings(library.get_settings().await)),

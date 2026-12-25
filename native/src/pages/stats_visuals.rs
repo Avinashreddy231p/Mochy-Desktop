@@ -1,7 +1,7 @@
 // Last.fm Listening Report visuals: Quick Facts, Music by Decade (segmented bars),
 // 24-wedge Polar Listening Clock, and 3-ring Concentric Music Ratio
 
-use crate::gfx::{Color, Fill, Rect, Scene};
+use crate::gfx::{Color, Rect, Scene};
 use crate::pages::stats::{StatsAction, StatsTab};
 use crate::pages::Covers;
 use crate::theme::{bold, font, SURFACE_HOVER};
@@ -149,6 +149,10 @@ pub fn quick_facts<'a>(s: &ListeningStats) -> El<'a> {
 }
 
 fn busiest_day_plays(s: &ListeningStats) -> (usize, String) {
+    if s.busiest_day_plays > 0 {
+        let lbl = s.busiest_day_plays_date.map(short_date_upper).unwrap_or_default();
+        return (s.busiest_day_plays, lbl);
+    }
     let best = s.heatmap.iter().max_by_key(|d| d.plays);
     match best {
         Some(d) if d.plays > 0 => (d.plays, short_date_upper(d.date)),
@@ -177,7 +181,9 @@ pub fn music_by_decade<'a>(
     known_years: &HashMap<String, i32>,
     loading_more: bool,
     selected_decade: &mut Option<usize>,
+    anim_start: f32,
 ) -> (El<'a>, Option<StatsAction>) {
+    let grow = crate::pages::stats::grow_progress(ui, anim_start, 0.55);
     const LABELS: [&str; 8] = [
         "Pre-1960", "1960s", "1970s", "1980s", "1990s", "2000s", "2010s", "2020s",
     ];
@@ -185,8 +191,8 @@ pub fn music_by_decade<'a>(
     let mut counts = [0usize; 8];
     let mut bucket_songs: [Vec<(&StatSong, i32)>; 8] = Default::default();
     let mut matched = 0usize;
-    let total_songs = s.top_songs.len();
-    for song in &s.top_songs {
+    let total_songs = s.top_songs.len().min(40);
+    for song in s.top_songs.iter().take(40) {
         if let Some(&yr) = known_years.get(&song.id) {
             let idx = if yr < 1960 {
                 0
@@ -214,7 +220,7 @@ pub fn music_by_decade<'a>(
     let mut hovered_dec: Option<usize> = None;
     for i in 0..8usize {
         let rid = id_at("stats-dec-row", i);
-        if ui.rect(rid).is_some_and(|r| ui.input.pointer.is_some_and(|(px, py)| r.contains(px, py))) {
+        if ui.hovered(rid) {
             hovered_dec = Some(i);
         }
         if ui.clicked(rid) && counts[i] > 0 {
@@ -230,7 +236,7 @@ pub fn music_by_decade<'a>(
     for (i, label) in LABELS.iter().enumerate() {
         let rid = id_at("stats-dec-row", i);
         let c = counts[i];
-        let frac = if max_c > 0 { c as f32 / max_c as f32 } else { 0.0 };
+        let frac = if max_c > 0 { (c as f32 / max_c as f32) * grow } else { 0.0 };
         let is_peak = c > 0 && i == peak;
         let is_hov = hovered_dec == Some(i);
         let is_sel = *selected_decade == Some(i);
@@ -380,6 +386,7 @@ pub fn music_by_decade<'a>(
 
     let mut inner = col()
         .w_full()
+        .min_h(222.0)
         .radius(16.0)
         .bg(CARD_BG)
         .stroke(1.0, CARD_BORDER)
@@ -413,7 +420,7 @@ pub fn music_by_decade<'a>(
 
 // --- 3. POLAR 24-WEDGE LISTENING CLOCK ---
 
-pub fn polar_listening_clock<'a>(ui: &mut Ui, s: &ListeningStats) -> El<'a> {
+pub fn polar_listening_clock<'a>(ui: &mut Ui, s: &ListeningStats, anim_start: f32) -> El<'a> {
     let chart_id = id("stats-polar-clock");
     let plays = s.hour_plays;
     let max_p = plays.iter().copied().max().unwrap_or(0).max(1) as f32;
@@ -424,32 +431,36 @@ pub fn polar_listening_clock<'a>(ui: &mut Ui, s: &ListeningStats) -> El<'a> {
         .map(|(i, _)| i)
         .unwrap_or(0);
 
-    let hovered_hr = ui.rect(chart_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        let cx = r.x + r.w * 0.5;
-        let cy = r.y + r.h * 0.5;
-        let dx = px - cx;
-        let dy = py - cy;
-        let dist = (dx * dx + dy * dy).sqrt();
-        let outer = r.w.min(r.h) * 0.48;
-        let inner = outer * 0.34;
-        if dist < inner || dist > outer {
-            return None;
-        }
-        // angle from 12 o'clock clockwise
-        let mut ang = dy.atan2(dx).to_degrees() + 90.0;
-        if ang < 0.0 {
-            ang += 360.0;
-        }
-        Some(((ang / 15.0).floor() as usize).min(23))
-    });
+    let hovered_hr = if ui.hovered(chart_id) {
+        ui.rect(chart_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            let cx = r.x + r.w * 0.5;
+            let cy = r.y + r.h * 0.5;
+            let dx = px - cx;
+            let dy = py - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let outer = r.w.min(r.h) * 0.47;
+            let inner = outer * 0.36;
+            if dist < inner || dist > outer {
+                return None;
+            }
+            // angle from 12 o'clock clockwise
+            let mut ang = dy.atan2(dx).to_degrees() + 90.0;
+            if ang < 0.0 {
+                ang += 360.0;
+            }
+            Some(((ang / 15.0).floor() as usize).min(23))
+        })
+    } else {
+        None
+    };
 
     let shown_hr = hovered_hr.unwrap_or(best_hr);
     let shown_plays = plays[shown_hr];
     let shown_ms = s.hour_ms[shown_hr];
 
     // smooth animated grow-in and per-hour hover lift
-    let grow = ui.anim(id("stats-polar-grow"), 1.0, 0.55, Curve::Ios);
+    let grow = crate::pages::stats::grow_progress(ui, anim_start, 0.58);
     let mut wedge_anim = [0.0_f32; 24];
     for hr in 0..24usize {
         let target = if hovered_hr == Some(hr) { 1.0 } else { 0.0 };
@@ -603,7 +614,8 @@ fn draw_wedge(
 
 // --- 4. MUSIC RATIO (3 concentric interactive activity rings) ---
 
-pub fn music_ratio<'a>(ui: &mut Ui, s: &ListeningStats) -> (El<'a>, Option<StatsAction>) {
+pub fn music_ratio<'a>(ui: &mut Ui, s: &ListeningStats, anim_start: f32) -> (El<'a>, Option<StatsAction>) {
+    let grow = crate::pages::stats::grow_progress(ui, anim_start, 0.62);
     let mut act = None;
     let ring_id = id("stats-ratio-rings");
     let prev_name = s.range.comparison_name();
@@ -624,30 +636,34 @@ pub fn music_ratio<'a>(ui: &mut Ui, s: &ListeningStats) -> (El<'a>, Option<Stats
     let gap = 5.0_f32;
 
     // hover detection on the 3 concentric rings
-    let mut hovered_ring: Option<usize> = ui.rect(ring_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        let cx = r.x + r.w * 0.5;
-        let cy = r.y + r.h * 0.5;
-        let dist = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
-        let r0 = r.w.min(r.h) * 0.5 - stroke * 0.5;
-        let r1 = r0 - stroke - gap;
-        let r2 = r1 - stroke - gap;
-        if (dist - r0).abs() <= stroke * 0.6 {
-            Some(0)
-        } else if (dist - r1).abs() <= stroke * 0.6 {
-            Some(1)
-        } else if (dist - r2).abs() <= stroke * 0.6 {
-            Some(2)
-        } else {
-            None
-        }
-    });
+    let mut hovered_ring: Option<usize> = if ui.hovered(ring_id) {
+        ui.rect(ring_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            let cx = r.x + r.w * 0.5;
+            let cy = r.y + r.h * 0.5;
+            let dist = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            let r0 = r.w.min(r.h) * 0.5 - stroke * 0.5;
+            let r1 = r0 - stroke - gap;
+            let r2 = r1 - stroke - gap;
+            if (dist - r0).abs() <= stroke * 0.6 {
+                Some(0)
+            } else if (dist - r1).abs() <= stroke * 0.6 {
+                Some(1)
+            } else if (dist - r2).abs() <= stroke * 0.6 {
+                Some(2)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
 
     // also detect hover/click on right-side stat rows
     let row_ids = [id("stats-ratio-0"), id("stats-ratio-1"), id("stats-ratio-2")];
     let tabs = [StatsTab::Tracks, StatsTab::Albums, StatsTab::Artists];
     for (i, &rid) in row_ids.iter().enumerate() {
-        if ui.rect(rid).is_some_and(|r| ui.input.pointer.is_some_and(|(px, py)| r.contains(px, py))) {
+        if ui.hovered(rid) {
             hovered_ring = Some(i);
         }
         if ui.clicked(rid) {
@@ -686,7 +702,7 @@ pub fn music_ratio<'a>(ui: &mut Ui, s: &ListeningStats) -> (El<'a>, Option<Stats
                     TRACK_DARK,
                 );
             }
-            let sweep = frac * 359.0;
+            let sweep = frac * 359.0 * grow;
             let steps = (sweep / 2.2).ceil().max(2.0) as usize;
             for k in 0..=steps {
                 let deg = -90.0 + sweep * (k as f32 / steps as f32);
@@ -751,6 +767,9 @@ pub fn music_ratio<'a>(ui: &mut Ui, s: &ListeningStats) -> (El<'a>, Option<Stats
     };
 
     let rows_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .clip()
         .gap(6.0)
         .child(stat_row(ui, 0, "Tracks", s.song_count, s.previous_song_count, RING_TRACKS))
         .child(stat_row(ui, 1, "Albums", s.album_count, s.previous_album_count, RING_ALBUMS))
@@ -942,7 +961,7 @@ pub fn anniversaries_card<'a>(
 
 // --- 6. CUMULATIVE GROWTH CURVE (current vs. previous period) ---
 
-pub fn cumulative_growth_curve<'a>(ui: &mut Ui, s: &ListeningStats) -> Option<El<'a>> {
+pub fn cumulative_growth_curve<'a>(ui: &mut Ui, s: &ListeningStats, anim_start: f32) -> Option<El<'a>> {
     if s.cumulative_ms.len() < 2 {
         return None;
     }
@@ -966,17 +985,21 @@ pub fn cumulative_growth_curve<'a>(ui: &mut Ui, s: &ListeningStats) -> Option<El
     let max_prev = if has_prev { prev_pts.iter().copied().max().unwrap_or(0) } else { 0 };
     let max_v = max_cur.max(max_prev).max(60_000) as f32;
 
-    let grow = ui.anim(id("stats-cum-grow"), 1.0, 0.65, Curve::Ios);
+    let grow = crate::pages::stats::grow_progress(ui, anim_start, 0.65);
     let count = cur_pts.len();
 
-    let hovered_idx = ui.rect(chart_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) || count < 2 {
-            return None;
-        }
-        let t = ((px - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
-        Some((t * (count - 1) as f32).round() as usize)
-    });
+    let hovered_idx = if ui.hovered(chart_id) {
+        ui.rect(chart_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) || count < 2 {
+                return None;
+            }
+            let t = ((px - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+            Some((t * (count - 1) as f32).round() as usize)
+        })
+    } else {
+        None
+    };
     let shown_idx = hovered_idx.unwrap_or(count - 1);
     let shown_cur = cur_pts[shown_idx];
     let shown_prev = prev_pts.get(shown_idx).copied().unwrap_or(0);
@@ -1007,106 +1030,124 @@ pub fn cumulative_growth_curve<'a>(ui: &mut Ui, s: &ListeningStats) -> Option<El
             return;
         }
         let top = rect.y + 18.0;
-        let bottom = rect.y + rect.h - 20.0;
+        let bottom = rect.y + rect.h - 22.0;
         let chart_h = (bottom - top).max(1.0);
         let n = cur_draw.len();
         let step = rect.w / (n - 1) as f32;
 
-        // subtle grid lines
-        scene.fill(Rect::new(rect.x, bottom, rect.w, 1.0), 0.0, Color::hex(0x242424));
-        let mid_y = (top + bottom) * 0.5;
-        let mut dx = 0.0;
-        while dx < rect.w {
-            scene.fill(Rect::new(rect.x + dx, mid_y, 5.0_f32.min(rect.w - dx), 1.0), 0.0, Color::hex(0x242424));
-            dx += 11.0;
+        // 4 evenly spaced thin solid horizontal gridlines matching the reference
+        let grid_col = Color::hex(0x26282B);
+        for gi in 0..=4usize {
+            let gy = bottom - chart_h * (gi as f32 / 4.0);
+            scene.fill(Rect::new(rect.x, gy, rect.w, 1.0), 0.0, grid_col);
         }
 
-        // max label top-left
+        // max & half labels
         let ml = format_short_duration(max_v as i64);
+        let hl = format_short_duration((max_v * 0.5) as i64);
         let ms_style = font(10.5, INK_3);
         scene.text(p.text, &ml, rect.x, top - 15.0, &ms_style);
+        scene.text(p.text, &hl, rect.x, (top + bottom) * 0.5 - 14.0, &ms_style);
 
-        // previous period dashed reference line
+        // Catmull-Rom smooth spline sampled densely at ~1px per step so the area fill has ZERO vertical bar seams
+        let eval_y = |vals: &[i64], px: f32| -> f32 {
+            let u = ((px - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0) * (n - 1) as f32;
+            let i = (u.floor() as usize).min(n - 2);
+            let t = u - i as f32;
+            let y_of = |idx: isize| -> f32 {
+                let ci = idx.clamp(0, n as isize - 1) as usize;
+                bottom - (vals[ci] as f32 / max_v) * chart_h * grow
+            };
+            let p0 = y_of(i as isize - 1);
+            let p1 = y_of(i as isize);
+            let p2 = y_of(i as isize + 1);
+            let p3 = y_of(i as isize + 2);
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let y = 0.5
+                * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+            y.clamp(top, bottom)
+        };
+
+        // crisp electric-blue to indigo stroke palette matching the reference
+        let line_start = Color::hex(0x389BFF);
+        let line_end = Color::hex(0x5E7BFF);
+
+        // previous period subtle dashed reference line
         if has_prev {
-            for i in 0..(n - 1) {
-                let x0 = rect.x + i as f32 * step;
-                let y0 = bottom - (prev_draw[i] as f32 / max_v) * chart_h * grow;
-                let x1 = rect.x + (i + 1) as f32 * step;
-                let y1 = bottom - (prev_draw[i + 1] as f32 / max_v) * chart_h * grow;
-                let dist = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
-                let segs = (dist / 2.2).ceil().max(1.0) as usize;
-                for k in 0..=segs {
-                    if (i * 3 + k / 3) % 2 == 1 {
-                        continue;
-                    }
-                    let t = k as f32 / segs as f32;
-                    scene.fill(
-                        Rect::new(x0 + (x1 - x0) * t - 0.9, y0 + (y1 - y0) * t - 0.9, 1.8, 1.8),
-                        0.9,
-                        Color::hex(0x666666),
-                    );
+            let total_px = rect.w.ceil() as usize;
+            for px_i in (0..=total_px).step_by(2) {
+                if (px_i / 6) % 2 == 1 {
+                    continue;
                 }
+                let x = rect.x + (px_i as f32).min(rect.w);
+                let y = eval_y(&prev_draw, x);
+                scene.fill(Rect::new(x - 0.75, y - 0.75, 1.5, 1.5), 0.75, Color::hex(0x5A606A).with_alpha(0.7));
             }
         }
 
-        // current period area + crisp solid line
-        let col_w = step.max(2.0);
-        let limit_x = rect.x + rect.w * grow;
-        for i in 0..n {
-            let x = rect.x + i as f32 * step;
-            if x > limit_x {
-                break;
-            }
-            let y = bottom - (cur_draw[i] as f32 / max_v) * chart_h * grow;
+        // pass 1: seamless 1.5px-overlapping translucent area gradient fill under the spline
+        let limit_w = (rect.w * grow).max(0.0);
+        let total_px = limit_w.ceil() as usize;
+        for px_i in 0..=total_px {
+            let x = rect.x + (px_i as f32).min(limit_w);
+            let y = eval_y(&cur_draw, x);
             let h = (bottom - y).max(0.0);
-            if h > 1.0 {
-                let fill = Fill::Linear {
-                    from: (x, y),
-                    to: (x, bottom),
-                    start: UP_COLOR.with_alpha(0.18),
-                    end: UP_COLOR.with_alpha(0.0),
-                };
-                scene.fill(Rect::new(x - col_w * 0.5, y, col_w, h), 0.0, fill);
-            }
-            if i + 1 < n {
-                let x1 = rect.x + (i + 1) as f32 * step;
-                let y1 = bottom - (cur_draw[i + 1] as f32 / max_v) * chart_h * grow;
-                let dist = ((x1 - x).powi(2) + (y1 - y).powi(2)).sqrt();
-                let segs = (dist / 1.4).ceil().max(1.0) as usize;
-                for k in 0..=segs {
-                    let t = k as f32 / segs as f32;
-                    scene.fill(
-                        Rect::new(x + (x1 - x) * t - 1.25, y + (y1 - y) * t - 1.25, 2.5, 2.5),
-                        1.25,
-                        UP_COLOR,
-                    );
-                }
+            if h > 0.5 {
+                let u = (x - rect.x) / rect.w.max(1.0);
+                let c = line_start.lerp(line_end, u);
+                scene.fill(
+                    Rect::new(x - 0.25, y, 1.5, h),
+                    0.0,
+                    crate::gfx::Fill::Linear {
+                        from: (x, y),
+                        to: (x, bottom),
+                        start: c.with_alpha(0.24),
+                        end: c.with_alpha(0.04),
+                    },
+                );
             }
         }
 
-        // hover crosshair + active dots
+        // pass 2: crisp smooth gradient curve stroke on top
+        for px_i in 0..=total_px {
+            let x = rect.x + (px_i as f32).min(limit_w);
+            let y = eval_y(&cur_draw, x);
+            let u = (x - rect.x) / rect.w.max(1.0);
+            let c = line_start.lerp(line_end, u);
+            scene.fill(Rect::new(x - 1.25, y - 1.25, 2.5, 2.5), 1.25, c);
+        }
+
+        // hover crosshair + crisp indicator dots
         let hx = rect.x + shown_idx as f32 * step;
-        let hy = bottom - (cur_draw[shown_idx] as f32 / max_v) * chart_h * grow;
+        let hy = eval_y(&cur_draw, hx);
+        let hu = (hx - rect.x) / rect.w.max(1.0);
+        let hc = line_start.lerp(line_end, hu);
         if hovered_idx.is_some() {
-            scene.fill(Rect::new(hx - 0.5, top, 1.0, bottom - top), 0.0, Color::hex(0x4A4A4A));
+            scene.fill(Rect::new(hx - 0.5, top, 1.0, bottom - top), 0.0, hc.with_alpha(0.32));
         }
         if has_prev {
-            let py = bottom - (prev_draw[shown_idx] as f32 / max_v) * chart_h * grow;
-            scene.fill(Rect::new(hx - 3.5, py - 3.5, 7.0, 7.0), 3.5, Color::hex(0x7A7A7A));
+            let py = eval_y(&prev_draw, hx);
+            scene.fill(Rect::new(hx - 3.5, py - 3.5, 7.0, 7.0), 3.5, CARD_BG);
+            scene.fill(Rect::new(hx - 2.4, py - 2.4, 4.8, 4.8), 2.4, Color::hex(0x7C8492));
         }
-        scene.fill(Rect::new(hx - 5.5, hy - 5.5, 11.0, 11.0), 5.5, CARD_BG);
-        scene.fill(Rect::new(hx - 3.8, hy - 3.8, 7.6, 7.6), 3.8, UP_COLOR);
+        scene.fill(Rect::new(hx - 7.5, hy - 7.5, 15.0, 15.0), 7.5, hc.with_alpha(0.22));
+        scene.fill(Rect::new(hx - 4.8, hy - 4.8, 9.6, 9.6), 4.8, CARD_BG);
+        scene.fill(Rect::new(hx - 3.4, hy - 3.4, 6.8, 6.8), 3.4, hc);
 
         // axis endpoints
         let start_lbl = "Day 1".to_string();
         let end_lbl = format!("Day {total_days}");
         let (ew, _) = p.text.measure(&end_lbl, &ms_style);
-        scene.text(p.text, &start_lbl, rect.x, bottom + 5.0, &ms_style);
-        scene.text(p.text, &end_lbl, rect.x + rect.w - ew, bottom + 5.0, &ms_style);
+        scene.text(p.text, &start_lbl, rect.x, bottom + 6.0, &ms_style);
+        scene.text(p.text, &end_lbl, rect.x + rect.w - ew, bottom + 6.0, &ms_style);
     })
     .id(chart_id)
     .w_full()
-    .h(148.0);
+    .h(168.0);
 
     let legend = row()
         .gap(14.0)

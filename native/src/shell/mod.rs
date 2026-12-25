@@ -797,10 +797,12 @@ impl Shell {
                 let was_canvas = settings_prefs::animated_covers_enabled(&self.settings);
                 let was_hq = settings_prefs::canvas_high_quality(&self.settings);
                 self.settings = s.clone();
+                self.settings_loaded = true;
                 self.settings_ui.devices.device_name_synced = false;
                 self.onboarding.sync_profile_from_settings(&s);
                 self.apply_settings();
                 self.refresh_greeting();
+                self.maybe_auto_launch_onboarding();
                 // if a controlling phone toggled video or cover quality remotely, start or refresh the stream right away
                 let now_yt = settings_prefs::yt_video_enabled(&self.settings);
                 let now_canvas = settings_prefs::animated_covers_enabled(&self.settings);
@@ -892,12 +894,23 @@ impl Shell {
         for reply in library {
             match reply {
                 LibraryReply::Snapshot(snapshot) => {
+                    self.library_empty = Some(
+                        snapshot.liked_songs.is_empty()
+                            && snapshot.playlists.is_empty()
+                            && snapshot.recent_songs.is_empty(),
+                    );
                     self.liked_ids = snapshot.liked_ids.iter().cloned().collect();
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
                     self.home.set_library(snapshot.clone());
                     self.library.accept(snapshot);
-                    if self.stats.loaded_once && self.tab == Tab::Stats {
-                        self.stats.request(&self.backend, self.stats.range);
+                    self.maybe_auto_launch_onboarding();
+                    if self.stats.loaded_once {
+                        if self.tab == Tab::Stats {
+                            self.stats.request(&self.backend, self.stats.range);
+                        } else {
+                            // mark stale so switching back to Stats always pulls the latest play/rank data
+                            self.stats.loaded_once = false;
+                        }
                     }
                 }
                 LibraryReply::Stats { stats, available, first_day } => {
@@ -1921,9 +1934,15 @@ impl Shell {
         let fade = ui.flag(fade_id, live.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.6 } else { 0.0 });
         let clicked_rect = ui.clicked_rect();
         let frame = self.page_frame(main, content_x, m);
+        let artist_stat = self.library.snapshot().and_then(|s| {
+            // look up by YouTube channel ID first so renamed channels (e.g. "Purnachary" vs "Poorna Chary") always match
+            s.artist_id_stats
+                .get(view.id.trim())
+                .or_else(|| s.artist_stats.get(&view.name.trim().to_lowercase()))
+        });
         let (action, picks) = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-            let (el, action) = view.view(ui, &mut covers, &frame, main, live, fade);
+            let (el, action) = view.view(ui, &mut covers, &frame, main, live, fade, artist_stat);
             ui.render(scene, text, el, main);
             (action, covers.take())
         };
@@ -2100,6 +2119,12 @@ impl Shell {
                 match action {
                     Some(StatsAction::RangeChanged(range)) => self.stats.request(&self.backend, range),
                     Some(StatsAction::PlaySong(song)) => self.play_list_local(vec![song], 0),
+                    Some(StatsAction::OpenSongMenu(song)) => sheet::open(
+                        self,
+                        sheet::Target::Song { song, playlist: None, queued: None },
+                        id("stats-scroll"),
+                        ui.input.pointer,
+                    ),
                     Some(StatsAction::OpenArtist(id, name)) => self.open_artist(id, name, None),
                     Some(StatsAction::OpenAlbum(opened)) => self.open(opened, None),
                     Some(StatsAction::LoadRecap(year)) => self.stats.request_recap(&self.backend, year),
@@ -2175,10 +2200,16 @@ impl Shell {
         if let (Some((song_id, onto)), CollectionId::Playlist(pid)) = (moved, &page.opened.id) {
             self.backend.playlist(PlaylistEdit::Move { playlist_id: pid.clone(), song_id, onto });
         }
+        let album_stat = match &page.opened.id {
+            CollectionId::Album(aid) => self.library.snapshot().and_then(|s| {
+                s.album_stats.get(aid.trim()).or_else(|| s.album_stats.get(&page.opened.title.trim().to_lowercase()))
+            }),
+            _ => None,
+        };
         let action = {
             let mut covers = Covers::new(&mut self.images, &self.backend, scale);
             page.backdrop(scene, &mut covers, main, theme);
-            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag);
+            let (view, action) = page.view(ui, &mut covers, &frame, main, playing_id.as_deref(), sounding, &drag, album_stat);
             ui.render(scene, text, view, main);
             action
         };

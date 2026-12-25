@@ -6,7 +6,7 @@
 use crate::gfx::{Color, Fill, Rect, Scene};
 use crate::pages::stats::StatsAction;
 use crate::theme::{bold, font};
-use crate::ui::{col, div, id, id_at, paint, row, text, Curve, El, Id, Ui};
+use crate::ui::{col, div, id, id_at, paint, row, text, El, Id, Ui};
 use crate::widgets::hover;
 use mochy_core::stats::{
     format_hours_decimal, format_short_duration, month_short_name, ListeningStats, NaiveDate,
@@ -36,6 +36,109 @@ pub struct InsightsState {
     pub selected_conc_tier: Option<usize>,
     pub selected_breadth: Option<usize>,
     pub selected_velocity_day: Option<NaiveDate>,
+}
+
+// --- Shared depth-styled bar chart helpers ---
+
+fn draw_depth_segmented_bar(
+    scene: &mut Scene,
+    rect: Rect,
+    fracs: &[f32],
+    colors: &[Color],
+    active: Option<usize>,
+) {
+    let rad = (rect.h * 0.5).min(8.0);
+    // recessed outer track with subtle inner rim
+    scene.fill(rect, rad, Color::hex(0x141414));
+    scene.stroke(rect, rad, 1.0, Color::hex(0x282828));
+    let pad = 2.0_f32;
+    let inner_x = rect.x + pad;
+    let inner_y = rect.y + pad;
+    let inner_w = (rect.w - pad * 2.0).max(0.0);
+    let inner_h = (rect.h - pad * 2.0).max(2.0);
+    let seg_gap = 3.0_f32;
+    let mut x = inner_x;
+    for (i, (&frac, &base)) in fracs.iter().zip(colors.iter()).enumerate() {
+        let w = inner_w * frac.clamp(0.0, 1.0);
+        if w <= 2.0 {
+            x += w;
+            continue;
+        }
+        let draw_w = (w - if i + 1 < fracs.len() { seg_gap } else { 0.0 }).max(2.0);
+        let is_active = active == Some(i);
+        let dimmed = active.is_some() && !is_active;
+        let seg_r = (inner_h * 0.5).min(6.0);
+        let top_c = if dimmed {
+            base.with_alpha(0.28)
+        } else if is_active {
+            base.lerp(INK, 0.22)
+        } else {
+            base.lerp(INK, 0.1)
+        };
+        let bot_c = if dimmed {
+            base.with_alpha(0.16)
+        } else {
+            base.lerp(Color::BLACK, 0.28)
+        };
+        let seg_rect = Rect::new(x, inner_y, draw_w, inner_h);
+        if is_active {
+            scene.fill(
+                Rect::new(x - 1.5, inner_y - 1.5, draw_w + 3.0, inner_h + 3.0),
+                seg_r + 1.5,
+                base.with_alpha(0.28),
+            );
+        }
+        scene.fill(
+            seg_rect,
+            seg_r,
+            Fill::Linear {
+                from: (x, inner_y),
+                to: (x, inner_y + inner_h),
+                start: top_c,
+                end: bot_c,
+            },
+        );
+        // subtle top specular sheen for 3D pill depth
+        if !dimmed && draw_w > 8.0 {
+            scene.fill(
+                Rect::new(x + 2.0, inner_y + 1.0, (draw_w - 4.0).max(2.0), 1.5),
+                0.75,
+                Color::WHITE.with_alpha(if is_active { 0.42 } else { 0.22 }),
+            );
+        }
+        x += w;
+    }
+}
+
+fn draw_depth_vertical_bar(
+    scene: &mut Scene,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+    is_active: bool,
+    is_selected: bool,
+    dimmed: bool,
+) {
+    if h < 1.5 || w < 1.5 {
+        return;
+    }
+    // clean reference-style pill bar rounded on BOTH top and bottom
+    let rad = (w * 0.34).clamp(3.0, 9.0);
+    let draw_h = h.max(rad * 1.15);
+    let draw_y = (y + h) - draw_h;
+    let fill_col = if dimmed {
+        color.with_alpha(0.28)
+    } else if is_active {
+        color.lerp(INK, 0.22)
+    } else {
+        color
+    };
+    scene.fill(Rect::new(x, draw_y, w, draw_h), rad, fill_col);
+    if is_selected && !is_active {
+        scene.fill(Rect::new(x + w * 0.15, y + h + 3.0, w * 0.7, 2.5), 1.25, color);
+    }
 }
 
 fn section_header<'a>(title: &'static str) -> El<'a> {
@@ -155,9 +258,13 @@ pub fn view<'a>(
     s: &ListeningStats,
     state: &mut InsightsState,
     wide: bool,
+    anim_start: f32,
 ) -> (El<'a>, Option<StatsAction>) {
     let mut action: Option<StatsAction> = None;
     let mut root = col().w_full().gap(16.0);
+
+    // 0. Grounded listening portrait
+    root = root.child(insights_story(s));
 
     // 1. Replay Rate & Variety KPIs + Interactive Dual Ratio Bar
     root = root.child(replay_variety_section(ui, s));
@@ -179,7 +286,7 @@ pub fn view<'a>(
     }
 
     // 3. Play Frequency Distribution Histogram + Artist Concentration (Pareto) (2-col)
-    let (hist, h_act) = frequency_histogram(ui, s, state);
+    let (hist, h_act) = frequency_histogram(ui, s, state, anim_start);
     if h_act.is_some() {
         action = h_act;
     }
@@ -202,7 +309,7 @@ pub fn view<'a>(
 
     // 4. Consistency Score & Track Length Distribution (2-col)
     let consistency = consistency_card(ui, s);
-    let (lengths, l_act) = track_length_card(ui, s, state);
+    let (lengths, l_act) = track_length_card(ui, s, state, anim_start);
     if l_act.is_some() {
         action = l_act;
     }
@@ -221,7 +328,7 @@ pub fn view<'a>(
 
     // 5. Daily Listening Velocity (full-width interactive bars + click day for top songs)
     if s.heatmap.len() >= 2 {
-        let (vel, v_act) = daily_velocity_card(ui, s, state);
+        let (vel, v_act) = daily_velocity_card(ui, s, state, anim_start);
         if v_act.is_some() {
             action = v_act;
         }
@@ -236,6 +343,80 @@ pub fn view<'a>(
     root = root.child(breadth);
 
     (root, action)
+}
+
+// --- 0. Insights Narrative Portrait ---
+
+fn insights_story<'a>(s: &ListeningStats) -> El<'a> {
+    let plays = s.plays.max(1) as f32;
+    let unique = s.song_count.min(s.plays) as f32;
+    let replay_pct = ((plays - unique) / plays * 100.0).clamp(0.0, 100.0).round() as i32;
+    let style = if replay_pct >= 55 {
+        "replay-driven"
+    } else if replay_pct >= 30 {
+        "balanced"
+    } else {
+        "discovery-led"
+    };
+
+    let mut ms_parts = [0i64; 4];
+    for (hr, &ms) in s.hour_ms.iter().enumerate() {
+        let idx = match hr {
+            5..=11 => 0,
+            12..=16 => 1,
+            17..=21 => 2,
+            _ => 3,
+        };
+        ms_parts[idx] += ms;
+    }
+    let part_names = ["morning", "afternoon", "evening", "late-night"];
+    let part = ms_parts
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, &v)| v)
+        .map(|(i, _)| part_names[i])
+        .unwrap_or("all-day");
+
+    let wd_avg = s.weekday_ms[0..5].iter().sum::<i64>() / 5;
+    let we_avg = s.weekday_ms[5..7].iter().sum::<i64>() / 2;
+    let cadence = if we_avg > wd_avg {
+        "heavier on weekends"
+    } else if wd_avg > we_avg {
+        "stronger on weekdays"
+    } else {
+        "steady all week"
+    };
+
+    let (active, elapsed, streak) = match &s.habits {
+        Some(h) => (h.active_days, h.elapsed_days.max(1), h.longest_streak),
+        None => (0, 1, 0),
+    };
+    let score = (((active as f32 / elapsed as f32).clamp(0.0, 1.0) * 0.7
+        + (streak as f32 / elapsed as f32).clamp(0.0, 1.0) * 0.3)
+        * 100.0)
+        .round() as i32;
+    let habit = match score {
+        80..=100 => "Daily staple",
+        55..=79 => "Steady habit",
+        30..=54 => "Casual rhythm",
+        _ => "Burst listener",
+    };
+
+    let headline = format!("You're a {style} {part} listener, {cadence}.");
+    let subline = format!(
+        "{replay_pct}% replays  ·  Consistency {score}/100 ({habit})  ·  {active}/{elapsed} active days"
+    );
+
+    col()
+        .w_full()
+        .radius(16.0)
+        .bg(CARD_BG)
+        .stroke(1.0, ACCENT.with_alpha(0.22))
+        .pad(16.0, 20.0, 16.0, 20.0)
+        .gap(5.0)
+        .child(text("YOUR LISTENING PORTRAIT", bold(10.5, ACCENT).tracking(0.08).lines(1)))
+        .child(text(headline, bold(18.0, INK).line_height(1.3)))
+        .child(text(subline, font(12.5, INK_2).line_height(1.35)))
 }
 
 // --- 1. Replay Rate & Variety ---
@@ -273,14 +454,20 @@ fn replay_variety_section<'a>(ui: &mut Ui, s: &ListeningStats) -> El<'a> {
 
     let bar_id = id("stats-replay-bar");
     let replay_frac = (replay_pct / 100.0).clamp(0.0, 1.0);
-    let hovered_side = ui.rect(bar_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) {
-            return None;
-        }
-        let split_x = r.x + r.w * replay_frac;
-        Some(if px <= split_x { 0 } else { 1 })
-    });
+    let hovered_side = if ui.hovered(bar_id) {
+        ui.rect(bar_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) {
+                return None;
+            }
+            let inner_x = r.x + 2.0;
+            let inner_w = (r.w - 4.0).max(1.0);
+            let split_x = inner_x + inner_w * replay_frac;
+            Some(if px <= split_x { 0 } else { 1 })
+        })
+    } else {
+        None
+    };
 
     let left_txt = if hovered_side == Some(0) {
         format!("Replays · {:.0}% ({repeats} plays)", replay_pct)
@@ -308,17 +495,14 @@ fn replay_variety_section<'a>(ui: &mut Ui, s: &ListeningStats) -> El<'a> {
         )
         .child(
             paint(move |p, rect| {
-                let blue_c = if hovered_side == Some(0) { BLUE.with_alpha(0.35) } else { BLUE };
-                let green_c = if hovered_side == Some(1) { ACCENT.with_alpha(0.35) } else { ACCENT };
-                p.scene.fill(rect, rect.h * 0.5, blue_c);
-                if replay_frac > 0.01 {
-                    let rw = (rect.w * replay_frac).max(8.0);
-                    p.scene.fill(Rect::new(rect.x, rect.y, rw, rect.h), rect.h * 0.5, green_c);
-                }
+                let left_c = if hovered_side == Some(1) { ACCENT.with_alpha(0.32) } else { ACCENT };
+                let right_c = if hovered_side == Some(0) { BLUE.with_alpha(0.32) } else { BLUE };
+                let active = hovered_side;
+                draw_depth_segmented_bar(p.scene, rect, &[replay_frac, 1.0 - replay_frac], &[left_c, right_c], active);
             })
             .id(bar_id)
             .w_full()
-            .h(12.0),
+            .h(18.0),
         );
 
     col()
@@ -401,21 +585,27 @@ fn daypart_card<'a>(ui: &mut Ui, s: &ListeningStats, state: &mut InsightsState) 
     let colors = [AMBER, MINT, BLUE, PURPLE];
 
     let bar_id = id("ins-dp-bar");
-    let hovered_bar = ui.rect(bar_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) {
-            return None;
-        }
-        let mut x = r.x;
-        for i in 0..4 {
-            let w = r.w * fracs[i];
-            if px >= x && px < x + w {
-                return Some(i);
+    let hovered_bar = if ui.hovered(bar_id) {
+        ui.rect(bar_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) {
+                return None;
             }
-            x += w;
-        }
+            let inner_x = r.x + 2.0;
+            let inner_w = (r.w - 4.0).max(1.0);
+            let mut x = inner_x;
+            for i in 0..4 {
+                let w = inner_w * fracs[i];
+                if px >= x && px < x + w {
+                    return Some(i);
+                }
+                x += w;
+            }
+            None
+        })
+    } else {
         None
-    });
+    };
 
     if ui.clicked(bar_id) {
         if let Some(i) = hovered_bar {
@@ -436,24 +626,11 @@ fn daypart_card<'a>(ui: &mut Ui, s: &ListeningStats, state: &mut InsightsState) 
     let active = hovered_row.or(hovered_bar).or(state.selected_daypart);
 
     let stacked = paint(move |p, rect| {
-        p.scene.fill(rect, 5.0, TRACK_DARK);
-        let mut x = rect.x;
-        for i in 0..4 {
-            let w = (rect.w * fracs[i]).max(0.0);
-            if w > 1.0 {
-                let c = if active.is_some() && active != Some(i) {
-                    colors[i].with_alpha(0.28)
-                } else {
-                    colors[i]
-                };
-                p.scene.fill(Rect::new(x, rect.y, (w - 1.5).max(1.0), rect.h), 4.0, c);
-                x += w;
-            }
-        }
+        draw_depth_segmented_bar(p.scene, rect, &fracs, &colors, active);
     })
     .id(bar_id)
     .w_full()
-    .h(14.0);
+    .h(18.0);
 
     let mut list = col().w_full().gap(8.0);
     for (i, (name, range, color)) in parts.into_iter().enumerate() {
@@ -530,13 +707,19 @@ fn weekend_split_card<'a>(ui: &mut Ui, s: &ListeningStats) -> El<'a> {
     let wd_id = id("ins-wk-wd");
     let we_id = id("ins-wk-we");
 
-    let hovered_bar = ui.rect(bar_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) {
-            return None;
-        }
-        Some(if px <= r.x + r.w * wd_frac { 0 } else { 1 })
-    });
+    let hovered_bar = if ui.hovered(bar_id) {
+        ui.rect(bar_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) {
+                return None;
+            }
+            let inner_x = r.x + 2.0;
+            let inner_w = (r.w - 4.0).max(1.0);
+            Some(if px <= inner_x + inner_w * wd_frac { 0 } else { 1 })
+        })
+    } else {
+        None
+    };
     let active = if ui.hovered(wd_id) {
         Some(0)
     } else if ui.hovered(we_id) {
@@ -546,17 +729,11 @@ fn weekend_split_card<'a>(ui: &mut Ui, s: &ListeningStats) -> El<'a> {
     };
 
     let split_bar = paint(move |p, rect| {
-        let we_c = if active == Some(0) { PURPLE.with_alpha(0.32) } else { PURPLE };
-        let wd_c = if active == Some(1) { BLUE.with_alpha(0.32) } else { BLUE };
-        p.scene.fill(rect, 5.0, we_c);
-        let w = (rect.w * wd_frac).max(0.0);
-        if w > 1.0 {
-            p.scene.fill(Rect::new(rect.x, rect.y, (w - 1.5).max(1.0), rect.h), 5.0, wd_c);
-        }
+        draw_depth_segmented_bar(p.scene, rect, &[wd_frac, 1.0 - wd_frac], &[BLUE, PURPLE], active);
     })
     .id(bar_id)
     .w_full()
-    .h(14.0);
+    .h(18.0);
 
     let avg_row = |bid: Id, idx: usize, label: &'static str, avg_ms: i64, color: Color| -> El<'a> {
         let f = (avg_ms as f32 / max_avg).clamp(0.04, 1.0);
@@ -642,6 +819,7 @@ fn frequency_histogram<'a>(
     ui: &mut Ui,
     s: &ListeningStats,
     state: &mut InsightsState,
+    anim_start: f32,
 ) -> (El<'a>, Option<StatsAction>) {
     let mut action: Option<StatsAction> = None;
     let labels = ["1×", "2×", "3–4×", "5–9×", "10+×"];
@@ -660,17 +838,21 @@ fn frequency_histogram<'a>(
     }
     let total_songs = s.top_songs.len().max(1) as f32;
     let max_b = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
-    let grow = ui.anim(id("stats-hist-grow"), 1.0, 0.55, Curve::Ios);
+    let grow = crate::pages::stats::grow_progress(ui, anim_start, 0.55);
 
     let chart_id = id("stats-hist-chart");
-    let hovered = ui.rect(chart_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) {
-            return None;
-        }
-        let slot = r.w / 5.0;
-        Some(((px - r.x) / slot).floor().clamp(0.0, 4.0) as usize)
-    });
+    let hovered = if ui.hovered(chart_id) {
+        ui.rect(chart_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) {
+                return None;
+            }
+            let slot = r.w / 5.0;
+            Some(((px - r.x) / slot).floor().clamp(0.0, 4.0) as usize)
+        })
+    } else {
+        None
+    };
     if ui.clicked(chart_id) {
         if let Some(i) = hovered {
             if bins[i] > 0 {
@@ -716,28 +898,10 @@ fn frequency_histogram<'a>(
             let is_hov = hovered == Some(i);
             let is_sel = selected == Some(i);
             let dimmed = active.is_some() && active != Some(i);
-            if h > 1.0 {
-                let base_col = if i >= 3 { ACCENT } else if i >= 1 { MINT } else { BLUE };
-                let col = if is_hov {
-                    INK
-                } else if dimmed {
-                    base_col.with_alpha(0.32)
-                } else {
-                    base_col
-                };
-                let fill = Fill::Linear {
-                    from: (bx, bottom - h),
-                    to: (bx, bottom),
-                    start: col,
-                    end: col.with_alpha(if is_hov { 0.85 } else { 0.5 }),
-                };
-                scene.fill(Rect::new(bx, bottom - h, bar_w, h), 6.0, fill);
-                let sq = h.min(6.0);
-                scene.fill(Rect::new(bx, bottom - sq, bar_w, sq), 0.0, col.with_alpha(0.5));
-                if is_sel && !is_hov {
-                    scene.fill(Rect::new(bx, bottom + 2.0, bar_w, 2.0), 1.0, ACCENT);
-                }
-            }
+            // recessed vertical slot guide for tactile depth
+            scene.fill(Rect::new(bx, top, bar_w, chart_h), 6.0, Color::hex(0x161616));
+            let base_col = if i >= 3 { ACCENT } else if i >= 1 { MINT } else { BLUE };
+            draw_depth_vertical_bar(scene, bx, bottom - h, bar_w, h, base_col, is_hov, is_sel, dimmed);
             let vl = format!("{cnt}");
             let (vw, _) = p.text.measure(&vl, &val_style);
             scene.text(p.text, &vl, bx + (bar_w - vw) * 0.5, (bottom - h - 16.0).max(rect.y), &val_style);
@@ -993,6 +1157,7 @@ fn track_length_card<'a>(
     ui: &mut Ui,
     s: &ListeningStats,
     state: &mut InsightsState,
+    anim_start: f32,
 ) -> (El<'a>, Option<StatsAction>) {
     let mut action: Option<StatsAction> = None;
     let labels = ["<2m", "2–3m", "3–4m", "4–5m", "5m+"];
@@ -1016,17 +1181,21 @@ fn track_length_card<'a>(
     let total_p = bins.iter().sum::<usize>().max(1) as f32;
     let max_b = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
     let peak = bins.iter().enumerate().max_by_key(|(_, &c)| c).map(|(i, _)| i).unwrap_or(2);
-    let grow = ui.anim(id("stats-len-grow"), 1.0, 0.55, Curve::Ios);
+    let grow = crate::pages::stats::grow_progress(ui, anim_start, 0.55);
 
     let chart_id = id("stats-len-chart");
-    let hovered = ui.rect(chart_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) {
-            return None;
-        }
-        let slot = r.w / 5.0;
-        Some(((px - r.x) / slot).floor().clamp(0.0, 4.0) as usize)
-    });
+    let hovered = if ui.hovered(chart_id) {
+        ui.rect(chart_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) {
+                return None;
+            }
+            let slot = r.w / 5.0;
+            Some(((px - r.x) / slot).floor().clamp(0.0, 4.0) as usize)
+        })
+    } else {
+        None
+    };
     if ui.clicked(chart_id) {
         if let Some(i) = hovered {
             if !bin_songs[i].is_empty() {
@@ -1072,22 +1241,10 @@ fn track_length_card<'a>(
             let is_hov = hovered == Some(i);
             let is_sel = selected == Some(i);
             let dimmed = active.is_some() && active != Some(i);
-            if h > 1.0 {
-                let base_col = if i == peak { AMBER } else { MINT.with_alpha(0.75) };
-                let col = if is_hov {
-                    INK
-                } else if dimmed {
-                    base_col.with_alpha(0.32)
-                } else {
-                    base_col
-                };
-                scene.fill(Rect::new(bx, bottom - h, bar_w, h), 6.0, col);
-                let sq = h.min(6.0);
-                scene.fill(Rect::new(bx, bottom - sq, bar_w, sq), 0.0, col);
-                if is_sel && !is_hov {
-                    scene.fill(Rect::new(bx, bottom + 2.0, bar_w, 2.0), 1.0, AMBER);
-                }
-            }
+            // recessed vertical slot guide for tactile depth
+            scene.fill(Rect::new(bx, top, bar_w, chart_h), 6.0, Color::hex(0x161616));
+            let base_col = if i == peak { AMBER } else { MINT };
+            draw_depth_vertical_bar(scene, bx, bottom - h, bar_w, h, base_col, is_hov, is_sel, dimmed);
             let vl = format!("{cnt}");
             let (vw, _) = p.text.measure(&vl, &val_style);
             scene.text(p.text, &vl, bx + (bar_w - vw) * 0.5, (bottom - h - 16.0).max(rect.y), &val_style);
@@ -1150,32 +1307,41 @@ fn daily_velocity_card<'a>(
     ui: &mut Ui,
     s: &ListeningStats,
     state: &mut InsightsState,
+    anim_start: f32,
 ) -> (El<'a>, Option<StatsAction>) {
     let mut action: Option<StatsAction> = None;
     let chart_id = id("stats-velocity");
-    let days = &s.heatmap;
+    let days: Vec<(NaiveDate, i64, usize)> = if !s.daily_totals.is_empty() {
+        s.daily_totals.iter().map(|d| (d.date, d.play_time_ms, d.plays)).collect()
+    } else {
+        s.heatmap.iter().map(|d| (d.date, d.play_time_ms, d.plays)).collect()
+    };
     let n = days.len();
-    let max_ms = days.iter().map(|d| d.play_time_ms).max().unwrap_or(0).max(60_000) as f32;
+    let max_ms = days.iter().map(|d| d.1).max().unwrap_or(0).max(60_000) as f32;
     let avg_ms = if n > 0 {
-        days.iter().map(|d| d.play_time_ms).sum::<i64>() / n as i64
+        days.iter().map(|d| d.1).sum::<i64>() / n as i64
     } else {
         0
     };
-    let grow = ui.anim(id("stats-vel-grow"), 1.0, 0.55, Curve::Ios);
+    let grow = crate::pages::stats::grow_progress(ui, anim_start, 0.58);
 
-    let hovered_idx = ui.rect(chart_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) || n == 0 {
-            return None;
-        }
-        let slot = r.w / n as f32;
-        Some(((px - r.x) / slot).floor().clamp(0.0, (n - 1) as f32) as usize)
-    });
+    let hovered_idx = if ui.hovered(chart_id) {
+        ui.rect(chart_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) || n == 0 {
+                return None;
+            }
+            let slot = r.w / n as f32;
+            Some(((px - r.x) / slot).floor().clamp(0.0, (n - 1) as f32) as usize)
+        })
+    } else {
+        None
+    };
 
     if ui.clicked(chart_id) {
         if let Some(i) = hovered_idx {
-            let clicked_date = days[i].date;
-            if days[i].plays > 0 {
+            let clicked_date = days[i].0;
+            if days[i].2 > 0 {
                 state.selected_velocity_day = if state.selected_velocity_day == Some(clicked_date) {
                     None
                 } else {
@@ -1187,12 +1353,12 @@ fn daily_velocity_card<'a>(
 
     let selected_idx = state
         .selected_velocity_day
-        .and_then(|sd| days.iter().position(|d| d.date == sd));
+        .and_then(|sd| days.iter().position(|d| d.0 == sd));
 
     let shown = hovered_idx.or(selected_idx).unwrap_or_else(|| {
         days.iter()
             .enumerate()
-            .max_by_key(|(_, d)| d.play_time_ms)
+            .max_by_key(|(_, d)| d.1)
             .map(|(i, _)| i)
             .unwrap_or(0)
     });
@@ -1207,16 +1373,16 @@ fn daily_velocity_card<'a>(
             ds
         }
     };
-    let sd = &days[shown];
+    let sd = days[shown];
     let readout = format!(
         "{} · {} · {} play{}{}",
-        fmt_day(sd.date),
-        format_short_duration(sd.play_time_ms),
-        sd.plays,
-        if sd.plays == 1 { "" } else { "s" },
+        fmt_day(sd.0),
+        format_short_duration(sd.1),
+        sd.2,
+        if sd.2 == 1 { "" } else { "s" },
         if selected_idx == Some(shown) { " · pinned" } else { "" }
     );
-    let data: Vec<i64> = days.iter().map(|d| d.play_time_ms).collect();
+    let data: Vec<i64> = days.iter().map(|d| d.1).collect();
 
     let canvas = paint(move |p, rect| {
         let scene: &mut Scene = p.scene;
@@ -1242,14 +1408,11 @@ fn daily_velocity_card<'a>(
             }
             let h = ((ms as f32 / max_ms) * chart_h * grow).max(2.0);
             let x = rect.x + i as f32 * slot + (slot - bar_w) * 0.5;
-            let col = if hovered_idx == Some(i) {
-                INK
-            } else if selected_idx == Some(i) || (selected_idx.is_none() && i == shown) {
-                ACCENT
-            } else {
-                BLUE.with_alpha(0.72)
-            };
-            scene.fill(Rect::new(x, bottom - h, bar_w, h), 2.5, col);
+            let is_hov = hovered_idx == Some(i);
+            let is_sel = selected_idx == Some(i) || (selected_idx.is_none() && i == shown);
+            let dimmed = hovered_idx.is_some() && !is_hov;
+            let base_col = if is_sel { ACCENT } else { BLUE };
+            draw_depth_vertical_bar(scene, x, bottom - h, bar_w, h, base_col, is_hov, is_sel, dimmed);
         }
     })
     .id(chart_id)
@@ -1279,27 +1442,29 @@ fn daily_velocity_card<'a>(
         .child(canvas);
 
     if let Some(si) = selected_idx {
-        let day = &days[si];
-        if !day.songs.is_empty() {
-            let mut drawer_rows = col().w_full().gap(5.0);
-            for (idx, song) in day.songs.iter().take(6).enumerate() {
-                let (r_el, r_act) = mini_song_row(
-                    ui,
-                    id_at("ins-vel-song", idx),
-                    song,
-                    format!("{}× · {}", song.plays, format_short_duration(song.play_time_ms)),
-                    ACCENT,
-                );
-                if r_act.is_some() {
-                    action = r_act;
+        let day_date = days[si].0;
+        if let Some(day) = s.heatmap.iter().find(|h| h.date == day_date) {
+            if !day.songs.is_empty() {
+                let mut drawer_rows = col().w_full().gap(5.0);
+                for (idx, song) in day.songs.iter().take(6).enumerate() {
+                    let (r_el, r_act) = mini_song_row(
+                        ui,
+                        id_at("ins-vel-song", idx),
+                        song,
+                        format!("{}× · {}", song.plays, format_short_duration(song.play_time_ms)),
+                        ACCENT,
+                    );
+                    if r_act.is_some() {
+                        action = r_act;
+                    }
+                    drawer_rows = drawer_rows.child(r_el);
                 }
-                drawer_rows = drawer_rows.child(r_el);
+                inner = inner.child(drawer_box(
+                    format!("Top tracks on {}", fmt_day(day.date)),
+                    "Click song to play",
+                    drawer_rows,
+                ));
             }
-            inner = inner.child(drawer_box(
-                format!("Top tracks on {}", fmt_day(day.date)),
-                "Click song to play",
-                drawer_rows,
-            ));
         }
     }
 
@@ -1323,40 +1488,73 @@ fn artist_breadth_card<'a>(
     let artist_lookup: HashMap<String, &StatArtist> = s
         .top_artists
         .iter()
-        .map(|a| (a.name.trim().to_lowercase(), a))
+        .map(|a| {
+            let key = a
+                .id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("id:{s}"))
+                .unwrap_or_else(|| a.name.trim().to_lowercase());
+            (key, a)
+        })
         .collect();
 
     let mut tracks_per_artist: HashMap<String, (String, HashSet<&str>, usize)> = HashMap::new();
     for song in &s.top_songs {
-        for raw in song.artist_name.split(", ") {
-            let name = raw.trim();
-            if name.is_empty() {
-                continue;
+        let mut seen_song_artists: HashSet<String> = HashSet::new();
+        if !song.song.artists.is_empty() {
+            for artist in &song.song.artists {
+                let name = artist.name.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let key = artist
+                    .id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("id:{s}"))
+                    .unwrap_or_else(|| name.to_lowercase());
+                if !seen_song_artists.insert(key.clone()) {
+                    continue;
+                }
+                let entry = tracks_per_artist
+                    .entry(key)
+                    .or_insert_with(|| (name.to_string(), HashSet::new(), 0));
+                entry.1.insert(song.id.as_str());
+                entry.2 += song.plays;
             }
-            let key = name.to_lowercase();
-            let entry = tracks_per_artist
-                .entry(key)
-                .or_insert_with(|| (name.to_string(), HashSet::new(), 0));
-            entry.1.insert(song.id.as_str());
-            entry.2 += song.plays;
+        } else {
+            let name = song.artist_name.trim();
+            if !name.is_empty() {
+                let key = name.to_lowercase();
+                let entry = tracks_per_artist
+                    .entry(key)
+                    .or_insert_with(|| (name.to_string(), HashSet::new(), 0));
+                entry.1.insert(song.id.as_str());
+                entry.2 += song.plays;
+            }
         }
     }
 
     let mut buckets: [Vec<(String, usize, usize, Option<String>)>; 3] = [vec![], vec![], vec![]];
-    let mut deepest: Option<(String, usize)> = None;
 
     for (key, (name, set, plays)) in tracks_per_artist {
         let n = set.len();
         let aid = artist_lookup.get(&key).and_then(|a| a.id.clone());
         let bi = if n <= 1 { 0 } else if n <= 4 { 1 } else { 2 };
-        buckets[bi].push((name.clone(), n, plays, aid));
-        if deepest.as_ref().map(|(_, best)| n > *best).unwrap_or(true) {
-            deepest = Some((name, n));
-        }
+        buckets[bi].push((name, n, plays, aid));
     }
     for b in &mut buckets {
-        b.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+        // deterministic tie-breaking so artists never flicker or swap on hover repaints
+        b.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
     }
+    let deepest: Option<(String, usize)> = buckets[2]
+        .first()
+        .or_else(|| buckets[1].first())
+        .or_else(|| buckets[0].first())
+        .map(|(n, c, _, _)| (n.clone(), *c));
 
     let counts = [buckets[0].len(), buckets[1].len(), buckets[2].len()];
     let total = counts.iter().sum::<usize>().max(1) as f32;
@@ -1368,21 +1566,27 @@ fn artist_breadth_card<'a>(
     let colors = [BLUE, MINT, ACCENT];
 
     let bar_id = id("ins-breadth-bar");
-    let hovered_bar = ui.rect(bar_id).and_then(|r| {
-        let (px, py) = ui.input.pointer?;
-        if !r.contains(px, py) {
-            return None;
-        }
-        let mut x = r.x;
-        for i in 0..3 {
-            let w = r.w * fracs[i];
-            if px >= x && px < x + w {
-                return Some(i);
+    let hovered_bar = if ui.hovered(bar_id) {
+        ui.rect(bar_id).and_then(|r| {
+            let (px, py) = ui.input.pointer?;
+            if !r.contains(px, py) {
+                return None;
             }
-            x += w;
-        }
+            let inner_x = r.x + 2.0;
+            let inner_w = (r.w - 4.0).max(1.0);
+            let mut x = inner_x;
+            for i in 0..3 {
+                let w = inner_w * fracs[i];
+                if px >= x && px < x + w {
+                    return Some(i);
+                }
+                x += w;
+            }
+            None
+        })
+    } else {
         None
-    });
+    };
     if ui.clicked(bar_id) {
         if let Some(i) = hovered_bar {
             if counts[i] > 0 {
@@ -1412,24 +1616,11 @@ fn artist_breadth_card<'a>(
     let active = hovered_tile.or(hovered_bar).or(state.selected_breadth);
 
     let stacked = paint(move |p, rect| {
-        p.scene.fill(rect, 5.0, TRACK_DARK);
-        let mut x = rect.x;
-        for i in 0..3 {
-            let w = (rect.w * fracs[i]).max(0.0);
-            if w > 1.0 {
-                let c = if active.is_some() && active != Some(i) {
-                    colors[i].with_alpha(0.28)
-                } else {
-                    colors[i]
-                };
-                p.scene.fill(Rect::new(x, rect.y, (w - 1.5).max(1.0), rect.h), 4.0, c);
-                x += w;
-            }
-        }
+        draw_depth_segmented_bar(p.scene, rect, &fracs, &colors, active);
     })
     .id(bar_id)
     .w_full()
-    .h(14.0);
+    .h(18.0);
 
     let meta = [
         ("One-hit wonders", "1 track played", BLUE),

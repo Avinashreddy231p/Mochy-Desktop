@@ -46,6 +46,12 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).bg(Color::BLACK.with_alpha(breath * (0.3 + 0.25 * pulse))));
 
     let chip_id = id("pill-chip");
+    // two-finger tap / right-click on the current song pill opens Song Details & More menu side-by-side
+    if ui.context_clicked(chip_id) {
+        if let Some(s) = song.clone() {
+            super::sheet::open_song_with_details(shell, s, chip_id, ui.input.pointer);
+        }
+    }
     let chip_lit = hover(ui, chip_id);
     let chip_press = bounce(ui, chip_id, 1.0, 0.98);
     let chip = row()
