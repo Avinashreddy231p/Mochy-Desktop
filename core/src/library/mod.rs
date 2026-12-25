@@ -722,6 +722,108 @@ impl Library {
         self.data.read().await.songs.values().map(|s| s.listened_ms).sum::<i64>() / 60_000
     }
 
+    // listening stats for one month or year, computed locally from play events
+    pub async fn stats(&self, range: crate::stats::StatsRange) -> crate::stats::ListeningStats {
+        let store = self.data.read().await;
+        let today = Local::now().date_naive();
+        crate::stats::compute_stats(range, &store.events, &store.songs, today)
+    }
+
+    // months or years that have play history (plus the current period)
+    pub async fn available_stat_periods(&self, kind: crate::stats::StatsKind) -> HashSet<crate::stats::StatsRange> {
+        let store = self.data.read().await;
+        let today = Local::now().date_naive();
+        crate::stats::available_periods(kind, &store.events, today)
+    }
+
+    // first day anything was played, for the stats timeline bounds
+    pub async fn first_play_date(&self) -> Option<chrono::NaiveDate> {
+        let store = self.data.read().await;
+        crate::stats::first_play_date(&store.events)
+    }
+
+    // full year-in-review recap (lastfmstats.com style) computed locally
+    pub async fn year_recap(&self, year: i32) -> crate::recap::YearRecap {
+        let store = self.data.read().await;
+        crate::recap::build_recap(year, &store.events, &store.songs)
+    }
+
+    // export full play event history as RFC-4180 CSV (opens cleanly in Excel/Sheets/Python)
+    pub async fn export_history_csv(&self) -> (usize, String) {
+        let store = self.data.read().await;
+        let mut out = String::from("played_at_utc,song_id,title,artist,album,play_time_ms\n");
+        let csv_esc = |s: &str| {
+            if s.contains(',') || s.contains('"') || s.contains('\n') {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_string()
+            }
+        };
+        let mut events = store.events.clone();
+        events.sort_by_key(|e| e.played_at);
+        for ev in &events {
+            let iso = chrono::Utc
+                .timestamp_millis_opt(ev.played_at)
+                .single()
+                .map(|dt| dt.to_rfc3339())
+                .unwrap_or_else(|| ev.played_at.to_string());
+            let (title, artist, album) = match store.songs.get(&ev.song_id) {
+                Some(s) => (
+                    s.item.title.clone(),
+                    s.item.artist_names(),
+                    s.item.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                ),
+                None => (String::new(), String::new(), String::new()),
+            };
+            out.push_str(&format!(
+                "{},{},{},{},{},{}\n",
+                csv_esc(&iso),
+                csv_esc(&ev.song_id),
+                csv_esc(&title),
+                csv_esc(&artist),
+                csv_esc(&album),
+                ev.play_time
+            ));
+        }
+        (events.len(), out)
+    }
+
+    // export full play event history as pretty-printed JSON
+    pub async fn export_history_json(&self) -> (usize, String) {
+        let store = self.data.read().await;
+        let mut events = store.events.clone();
+        events.sort_by_key(|e| e.played_at);
+        let rows: Vec<serde_json::Value> = events
+            .iter()
+            .map(|ev| {
+                let iso = chrono::Utc
+                    .timestamp_millis_opt(ev.played_at)
+                    .single()
+                    .map(|dt| dt.to_rfc3339())
+                    .unwrap_or_else(|| ev.played_at.to_string());
+                let (title, artist, album) = match store.songs.get(&ev.song_id) {
+                    Some(s) => (
+                        s.item.title.clone(),
+                        s.item.artist_names(),
+                        s.item.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                    ),
+                    None => (String::new(), String::new(), String::new()),
+                };
+                serde_json::json!({
+                    "playedAtUtc": iso,
+                    "playedAtMs": ev.played_at,
+                    "songId": ev.song_id,
+                    "title": title,
+                    "artist": artist,
+                    "album": album,
+                    "playTimeMs": ev.play_time,
+                })
+            })
+            .collect();
+        let json = serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".to_string());
+        (events.len(), json)
+    }
+
     pub async fn is_liked(&self, id: &str) -> bool {
         self.data
             .read()

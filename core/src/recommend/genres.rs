@@ -4,10 +4,153 @@ use crate::youtube::models::MoodItem;
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
+// itunes allows about 20 searches a minute, so the rest wait for the next visit (matching ArtistGenres.kt)
+const MAX_LOOKUPS_PER_CALL: usize = 12;
+const LOOKUP_GAP: Duration = Duration::from_millis(220);
+// kept under the same name as the phone's disk cache
+pub const GENRE_CACHE_FILE: &str = "recap_artist_genres.json";
+pub const YEAR_CACHE_FILE: &str = "recap_track_years.json";
+
+// persistent track release-year cache for the Music by Decade breakdown
+pub struct TrackYearCache {
+    path: PathBuf,
+    known: Mutex<Option<HashMap<String, i32>>>,
+}
+
+impl TrackYearCache {
+    pub fn open(path: PathBuf) -> Self {
+        Self {
+            path,
+            known: Mutex::new(None),
+        }
+    }
+
+    // looks up missing tracks via iTunes search (rate-limited, cached forever on disk)
+    // each tuple is (song_id, title, artist)
+    pub async fn look_up(&self, http: &Client, tracks: &[(String, String, String)]) -> HashMap<String, i32> {
+        let mut guard = self.known.lock().await;
+        let current = guard.get_or_insert_with(|| {
+            fs::read(&self.path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<HashMap<String, i32>>(&bytes).ok())
+                .unwrap_or_default()
+        });
+        let before = current.len();
+        let mut asked = 0usize;
+        for (id, title, artist) in tracks {
+            if id.is_empty() || current.contains_key(id) {
+                continue;
+            }
+            if asked >= MAX_LOOKUPS_PER_CALL {
+                break;
+            }
+            if asked > 0 {
+                tokio::time::sleep(LOOKUP_GAP).await;
+            }
+            asked += 1;
+            if let Some(year) = ask_itunes_year(http, title, artist).await {
+                current.insert(id.clone(), year);
+            }
+        }
+        let snapshot = current.clone();
+        let changed = current.len() != before;
+        drop(guard);
+        if changed {
+            if let Ok(bytes) = serde_json::to_vec(&snapshot) {
+                let _ = crate::storage::atomic_write(&self.path, &bytes);
+            }
+        }
+        snapshot
+    }
+}
+
+async fn ask_itunes_year(http: &Client, title: &str, artist: &str) -> Option<i32> {
+    let term = format!("{} {}", title.trim(), artist.trim());
+    if term.trim().is_empty() {
+        return None;
+    }
+    let params = [("term", term.as_str()), ("media", "music"), ("entity", "song"), ("limit", "3")];
+    let url = url::Url::parse_with_params("https://itunes.apple.com/search", &params).ok()?;
+    let answer = http.get(url).header("User-Agent", "Mozilla/5.0").timeout(LOOKUP_TIMEOUT).send().await.ok()?;
+    let body: Value = answer.error_for_status().ok()?.json().await.ok()?;
+    let results = body.get("results")?.as_array()?;
+    let first = results.first()?;
+    let release = first.get("releaseDate")?.as_str()?;
+    let year: i32 = release.get(..4)?.parse().ok()?;
+    (1900..=2100).contains(&year).then_some(year)
+}
+
+// persistent artist genre cache shared by stats and genre recommendations
+pub struct ArtistGenreCache {
+    path: PathBuf,
+    known: Mutex<Option<HashMap<String, String>>>,
+}
+
+impl ArtistGenreCache {
+    pub fn open(path: PathBuf) -> Self {
+        Self {
+            path,
+            known: Mutex::new(None),
+        }
+    }
+
+    pub async fn load(&self) -> HashMap<String, String> {
+        let mut guard = self.known.lock().await;
+        self.ensure_loaded(&mut guard).clone()
+    }
+
+    // asks itunes about artists not yet known, in the order given, and returns everything known after
+    pub async fn look_up(&self, http: &Client, artist_names: &[String]) -> HashMap<String, String> {
+        let mut guard = self.known.lock().await;
+        let current = self.ensure_loaded(&mut guard);
+        let before = current.len();
+        let mut asked = 0usize;
+        for name in artist_names {
+            let trimmed = name.trim();
+            let key = trimmed.to_lowercase();
+            if key.is_empty() || current.contains_key(&key) {
+                continue;
+            }
+            if asked >= MAX_LOOKUPS_PER_CALL {
+                break;
+            }
+            if asked > 0 {
+                tokio::time::sleep(LOOKUP_GAP).await;
+            }
+            asked += 1;
+            if let Some(genre) = ask_itunes(http, trimmed).await {
+                current.insert(key, genre);
+            }
+        }
+        let snapshot = current.clone();
+        let changed = current.len() != before;
+        drop(guard);
+        if changed {
+            if let Ok(bytes) = serde_json::to_vec(&snapshot) {
+                let _ = crate::storage::atomic_write(&self.path, &bytes);
+            }
+        }
+        snapshot
+    }
+
+    fn ensure_loaded<'a>(&self, guard: &'a mut Option<HashMap<String, String>>) -> &'a mut HashMap<String, String> {
+        guard.get_or_insert_with(|| {
+            fs::read(&self.path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<HashMap<String, String>>(&bytes).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(_, v)| !v.trim().is_empty())
+                .collect()
+        })
+    }
+}
 
 // genre families, most specific first, so k-pop is tried before pop, latin before pop, alternative before rock and pop, and metal before rock
 const FAMILIES: &[(&[&str], &[&str])] = &[

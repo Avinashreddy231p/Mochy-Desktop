@@ -12,10 +12,14 @@ use mochy_core::link::{DeviceView, LinkHub, LinkStateView, PairingView, PlayerMi
 use mochy_core::local::LocalMusic;
 use mochy_core::lyrics::models::{Lyrics, LyricsProvider, LyricsQuery};
 use mochy_core::lyrics::service::LyricsService;
+use mochy_core::recommend::genres::{ArtistGenreCache, TrackYearCache, GENRE_CACHE_FILE, YEAR_CACHE_FILE};
 use mochy_core::recommend::{self, Recommender, RowKind, Taste};
+use mochy_core::recap::YearRecap;
+use mochy_core::stats::{ListeningStats, NaiveDate, StatsRange};
 use mochy_core::youtube::innertube::InnerTube;
 use mochy_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -235,6 +239,15 @@ pub enum LyricsPick {
 #[allow(dead_code)]
 pub enum LibraryReply {
     Snapshot(LibrarySnapshot),
+    Stats {
+        stats: ListeningStats,
+        available: HashSet<StatsRange>,
+        first_day: Option<NaiveDate>,
+    },
+    StatsGenres(HashMap<String, String>),
+    StatsYears(HashMap<String, i32>),
+    YearRecap(YearRecap),
+    ExportDone(String),
     CoverError(String),
 }
 
@@ -276,6 +289,12 @@ enum Request {
     More { seed: String, continuation: Option<String> },
     Collection(CollectionId),
     Library,
+    Stats(StatsRange),
+    StatsGenres(Vec<String>),
+    StatsYears(Vec<(String, String, String)>),
+    YearRecap(i32),
+    ExportHistoryCsv,
+    ExportHistoryJson,
     SetPlaylistCover { playlist_id: String, cover: Option<String> },
     PickPlaylistCover { playlist_id: String },
     PickPicture,
@@ -403,6 +422,8 @@ impl Backend {
 
                     download_store.load_saved();
                     let local = LocalMusic::new(&library.data_dir());
+                    let genre_cache = Arc::new(ArtistGenreCache::open(library.data_dir().join(GENRE_CACHE_FILE)));
+                    let year_cache = Arc::new(TrackYearCache::open(library.data_dir().join(YEAR_CACHE_FILE)));
                     let mods = Arc::new(tokio::sync::RwLock::new(modules::load(&library.data_dir())));
                     let link = LinkHub::new(library.clone(), local.clone());
                     // caps concurrent cover decodes so startup shelves never pile up dozens of decoded bitmaps in ram
@@ -553,6 +574,8 @@ impl Backend {
                         let requests = req_loop.clone();
                         let mods = mods.clone();
                         let recommender = recommender.clone();
+                        let genre_cache = genre_cache.clone();
+                        let year_cache = year_cache.clone();
                         let image_gate = image_gate.clone();
                         let mood_gate = mood_gate.clone();
                         let mcp_host = mcp_host.clone();
@@ -864,6 +887,63 @@ impl Backend {
                                 Request::Library => {
                                     library.reload().await;
                                     if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::Stats(range) => {
+                                    let stats = library.stats(range).await;
+                                    let available = library.available_stat_periods(range.kind).await;
+                                    let first_day = library.first_play_date().await;
+                                    if lib_outgoing.send(LibraryReply::Stats { stats, available, first_day }).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::StatsGenres(artist_names) => {
+                                    let client = reqwest::Client::new();
+                                    let known = genre_cache.look_up(&client, &artist_names).await;
+                                    if lib_outgoing.send(LibraryReply::StatsGenres(known)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::StatsYears(tracks) => {
+                                    let client = reqwest::Client::new();
+                                    let known = year_cache.look_up(&client, &tracks).await;
+                                    if lib_outgoing.send(LibraryReply::StatsYears(known)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::YearRecap(year) => {
+                                    let recap = library.year_recap(year).await;
+                                    if lib_outgoing.send(LibraryReply::YearRecap(recap)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::ExportHistoryCsv | Request::ExportHistoryJson => {
+                                    let is_csv = matches!(request, Request::ExportHistoryCsv);
+                                    let (count, content) = if is_csv {
+                                        library.export_history_csv().await
+                                    } else {
+                                        library.export_history_json().await
+                                    };
+                                    let ext = if is_csv { "csv" } else { "json" };
+                                    let date = mochy_core::stats::today_local().to_string();
+                                    let name = format!("mochy-history-{date}.{ext}");
+                                    let base = std::env::var_os("USERPROFILE")
+                                        .map(|p| PathBuf::from(p).join("Downloads"))
+                                        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Downloads")))
+                                        .filter(|p| p.is_dir())
+                                        .unwrap_or_else(|| library.data_dir());
+                                    let dest = base.join(&name);
+                                    let msg = match std::fs::write(&dest, content.as_bytes()) {
+                                        Ok(()) => format!("Exported {count} plays to {}", dest.display()),
+                                        Err(e) => format!("Export failed: {e}"),
+                                    };
+                                    if lib_outgoing.send(LibraryReply::ExportDone(msg)).is_ok() {
                                         wake();
                                     }
                                     None
@@ -1631,6 +1711,30 @@ impl Backend {
 
     pub fn library(&self) {
         let _ = self.requests.send(Request::Library);
+    }
+
+    pub fn stats(&self, range: StatsRange) {
+        let _ = self.requests.send(Request::Stats(range));
+    }
+
+    pub fn stats_genres(&self, artist_names: Vec<String>) {
+        let _ = self.requests.send(Request::StatsGenres(artist_names));
+    }
+
+    pub fn stats_years(&self, tracks: Vec<(String, String, String)>) {
+        let _ = self.requests.send(Request::StatsYears(tracks));
+    }
+
+    pub fn year_recap(&self, year: i32) {
+        let _ = self.requests.send(Request::YearRecap(year));
+    }
+
+    pub fn export_history_csv(&self) {
+        let _ = self.requests.send(Request::ExportHistoryCsv);
+    }
+
+    pub fn export_history_json(&self) {
+        let _ = self.requests.send(Request::ExportHistoryJson);
     }
 
     pub fn set_playlist_cover(&self, playlist_id: String, cover: Option<String>) {

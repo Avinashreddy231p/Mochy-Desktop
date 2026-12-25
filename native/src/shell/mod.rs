@@ -67,6 +67,7 @@ use crate::pages::local::{LocalAction, LocalPage};
 use crate::pages::shelves::Frame;
 use crate::pages::artist::{ArtistAction, ArtistView};
 use crate::pages::search::{SearchAction, SearchPage};
+use crate::pages::stats::{self, StatsAction, StatsPage};
 use crate::pages::{Covers, Opened, Picks};
 use crate::theme::{
     BG, BORDER_SUBTLE, BOTTOM_BAR_H, OUTER_GAP, PAGE_PAD_TOP, PAGE_PAD_X, PANEL, PANEL_RADIUS, RAIL_W_COMPACT, RAIL_W_EXPANDED, RIGHT_PANE_W, SURFACE,
@@ -86,6 +87,7 @@ pub enum Tab {
     Library,
     Local,
     Downloads,
+    Stats,
     Search,
 }
 
@@ -227,6 +229,7 @@ pub struct Shell {
     home: Home,
     library: LibraryPage,
     pub(crate) local: LocalPage,
+    pub(crate) stats: StatsPage,
     pub(crate) search: SearchPage,
     // the search field takes the keyboard the next time the search page draws
     focus_search: bool,
@@ -406,6 +409,7 @@ impl Shell {
             home: Home::new(),
             library: LibraryPage::new(),
             local: LocalPage::new(),
+            stats: StatsPage::default(),
             search: SearchPage::default(),
             focus_search: false,
             artist: None,
@@ -886,6 +890,24 @@ impl Shell {
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
                     self.home.set_library(snapshot.clone());
                     self.library.accept(snapshot);
+                    if self.stats.loaded_once && self.tab == Tab::Stats {
+                        self.stats.request(&self.backend, self.stats.range);
+                    }
+                }
+                LibraryReply::Stats { stats, available, first_day } => {
+                    self.stats.accept_stats(&self.backend, stats, available, first_day);
+                }
+                LibraryReply::StatsGenres(known) => {
+                    self.stats.accept_genres(known);
+                }
+                LibraryReply::StatsYears(known) => {
+                    self.stats.accept_years(known, &self.backend);
+                }
+                LibraryReply::YearRecap(recap) => {
+                    self.stats.accept_recap(recap);
+                }
+                LibraryReply::ExportDone(message) => {
+                    self.toast(message);
                 }
                 LibraryReply::CoverError(message) => self.toast(message),
             }
@@ -1575,6 +1597,14 @@ impl Shell {
         self.close_artist();
     }
 
+    pub(super) fn show_stats(&mut self) {
+        self.tab = Tab::Stats;
+        self.full_open = false;
+        self.close_route();
+        self.close_artist();
+        self.stats.ensure_loaded(&self.backend);
+    }
+
     pub(crate) fn play_first_download(&mut self) -> bool {
         let songs: Vec<_> = self.backend.downloads.rows().iter().filter_map(crate::downloads::offline_song).collect();
         if songs.is_empty() {
@@ -1608,6 +1638,9 @@ impl Shell {
         }
         if nav(ui, "nav-downloads") || ui.clicked(id("library-downloads")) || ui.clicked(id("home-offline-downloads")) {
             self.show_downloads();
+        }
+        if nav(ui, "nav-stats") {
+            self.show_stats();
         }
         if ui.clicked(id("rail-liked")) {
             self.tab = Tab::Library;
@@ -2048,6 +2081,27 @@ impl Shell {
                     Some(Action::Ungroup(id)) => self.backend.ungroup_download(id),
                     None => {}
                 }
+            }
+            Tab::Stats => {
+                self.stats.ensure_loaded(&self.backend);
+                let (action, picks) = {
+                    let mut covers = Covers::new(&mut self.images, &self.backend, scale);
+                    let (view, action) = stats::view(&mut self.stats, ui, &mut covers, content_x, m.gutter, (m.width, m.height));
+                    ui.render(scene, text, view, main);
+                    (action, covers.take())
+                };
+                match action {
+                    Some(StatsAction::RangeChanged(range)) => self.stats.request(&self.backend, range),
+                    Some(StatsAction::PlaySong(song)) => self.play_list_local(vec![song], 0),
+                    Some(StatsAction::OpenArtist(id, name)) => self.open_artist(id, name, None),
+                    Some(StatsAction::OpenAlbum(opened)) => self.open(opened, None),
+                    Some(StatsAction::LoadRecap(year)) => self.stats.request_recap(&self.backend, year),
+                    Some(StatsAction::SwitchTab(t)) => self.stats.tab = t,
+                    Some(StatsAction::ExportCsv) => self.backend.export_history_csv(),
+                    Some(StatsAction::ExportJson) => self.backend.export_history_json(),
+                    None => {}
+                }
+                self.follow(picks, ui, None);
             }
             Tab::Search => {
                 if std::mem::take(&mut self.focus_search) {

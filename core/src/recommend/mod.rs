@@ -1,6 +1,6 @@
 // home's recommendation rows grown from what you play, the phone's HomeRecommender.kt, rows from a song, from an artist, from a genre and new releases from who you play
 
-mod genres;
+pub mod genres;
 
 use crate::library::Listening;
 use crate::youtube::innertube::InnerTube;
