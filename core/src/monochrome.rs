@@ -81,6 +81,15 @@ impl Quality {
             Quality::Low => "low",
         }
     }
+
+    // highest quality first, then lower tiers if the preferred tier isn't available
+    pub fn cascade(self) -> &'static [Quality] {
+        match self {
+            Quality::Lossless => &[Quality::Lossless, Quality::High, Quality::Low],
+            Quality::High => &[Quality::High, Quality::Low],
+            Quality::Low => &[Quality::Low],
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

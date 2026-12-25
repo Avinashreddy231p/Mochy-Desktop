@@ -2846,29 +2846,47 @@ async fn resolve_monochrome_with_retries(
     http: &reqwest::Client,
     monochrome: &MonochromeClient,
     query: &monochrome::TrackQuery,
-    quality: monochrome::Quality,
+    preferred: monochrome::Quality,
     max_attempts: usize,
     outgoing: &mpsc::Sender<Reply>,
     context_label: &str,
 ) -> Result<monochrome::ResolvedStream, monochrome::ResolveError> {
+    let tiers = preferred.cascade();
+    let mut tier_idx = 0usize;
     let mut last_err = monochrome::ResolveError::Unavailable("Monochrome failed".into());
     for attempt in 1..=max_attempts {
+        let quality = tiers[tier_idx];
         match resolve_monochrome(http, monochrome, query, quality).await {
             Ok(resolved) => {
-                if attempt > 1 {
-                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome succeeded on attempt {attempt}/{max_attempts}.")));
+                if attempt > 1 || tier_idx > 0 {
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome succeeded ({}) on attempt {attempt}/{max_attempts}.", resolved.quality_label)));
                 }
                 return Ok(resolved);
             }
             Err(err) => {
                 let terminal = matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::RateLimited(_) | monochrome::ResolveError::Disabled);
                 last_err = err.clone();
+                // step down to next lower quality immediately on NotFlac, or halfway through remaining attempts
+                if matches!(err, monochrome::ResolveError::NotFlac) && tier_idx + 1 < tiers.len() {
+                    let from = quality.label();
+                    tier_idx += 1;
+                    let to = tiers[tier_idx].label();
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome {from} unavailable — stepping down to {to}…")));
+                    continue;
+                }
                 if terminal {
                     let _ = outgoing.send(Reply::Toast(format!("{context_label}: {err} — falling back.")));
                     return Err(last_err);
                 }
                 if attempt < max_attempts {
-                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome attempt {attempt}/{max_attempts} failed ({err}) — retrying…")));
+                    if tier_idx + 1 < tiers.len() && attempt >= (max_attempts / 2).max(1) && (attempt % 2 == 0) {
+                        let from = quality.label();
+                        tier_idx += 1;
+                        let to = tiers[tier_idx].label();
+                        let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome {from} attempt {attempt}/{max_attempts} failed — trying {to}…")));
+                    } else {
+                        let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome {} attempt {attempt}/{max_attempts} failed ({err}) — retrying…", quality.label())));
+                    }
                     tokio::time::sleep(Duration::from_millis((350 * attempt as u64).min(2500))).await;
                 } else {
                     let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome failed {max_attempts} times ({err}) — falling back to YouTube Music.")));
@@ -2888,23 +2906,40 @@ async fn resolve_monochrome_exact_with_retries(
     artist: &str,
     album: Option<String>,
     duration_ms: Option<i64>,
-    quality: monochrome::Quality,
+    preferred: monochrome::Quality,
     max_attempts: usize,
     outgoing: &mpsc::Sender<Reply>,
     context_label: &str,
 ) -> Result<monochrome::ResolvedStream, monochrome::ResolveError> {
+    let tiers = preferred.cascade();
+    let mut tier_idx = 0usize;
     let mut last_err = monochrome::ResolveError::Unavailable("Monochrome failed".into());
     for attempt in 1..=max_attempts {
+        let quality = tiers[tier_idx];
         match resolve_monochrome_exact(http, monochrome, id, title, artist, album.clone(), duration_ms, quality).await {
             Ok(resolved) => return Ok(resolved),
             Err(err) => {
                 let terminal = matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::RateLimited(_) | monochrome::ResolveError::Disabled);
                 last_err = err.clone();
+                if matches!(err, monochrome::ResolveError::NotFlac) && tier_idx + 1 < tiers.len() {
+                    let from = quality.label();
+                    tier_idx += 1;
+                    let to = tiers[tier_idx].label();
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome {from} unavailable — stepping down to {to}…")));
+                    continue;
+                }
                 if terminal {
                     return Err(last_err);
                 }
                 if attempt < max_attempts {
-                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome attempt {attempt}/{max_attempts} failed ({err}) — retrying…")));
+                    if tier_idx + 1 < tiers.len() && attempt >= (max_attempts / 2).max(1) && (attempt % 2 == 0) {
+                        let from = quality.label();
+                        tier_idx += 1;
+                        let to = tiers[tier_idx].label();
+                        let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome {from} attempt {attempt}/{max_attempts} failed — trying {to}…")));
+                    } else {
+                        let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome {} attempt {attempt}/{max_attempts} failed ({err}) — retrying…", quality.label())));
+                    }
                     tokio::time::sleep(Duration::from_millis((350 * attempt as u64).min(2500))).await;
                 }
             }
@@ -2999,14 +3034,16 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
         }
     };
     let audio = async {
-        // monochrome (lossless flac) is primary for downloads: try up to 8 failed attempts with feedback before falling back
-        let dl_quality = monochrome.download_quality();
+        // monochrome is primary for downloads: try highest quality first, cascading down (Lossless -> High -> Low) across up to 8 attempts with feedback
+        let dl_tiers = monochrome.download_quality().cascade();
         if song.source.as_deref() == Some("monochrome") {
             let mono_id = song.id.strip_prefix("mono:").unwrap_or(&song.id);
             let artist = song.artist_names();
             let album = song.album.as_ref().map(|a| a.name.clone());
             let duration_ms = song.duration.map(|s| s * 1000);
+            let mut tier_idx = 0usize;
             for attempt in 1..=MONOCHROME_DOWNLOAD_ATTEMPTS {
+                let dl_quality = dl_tiers[tier_idx];
                 match resolve_monochrome_exact(&innertube.http, monochrome, mono_id, &song.title, &artist, album.clone(), duration_ms, dl_quality).await {
                     Ok(resolved) => {
                         let info = monochrome_stream_info(&resolved);
@@ -3019,7 +3056,14 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
                             }
                             Err(err) => {
                                 if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
-                                    let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…")));
+                                    if tier_idx + 1 < dl_tiers.len() && attempt >= 4 && attempt % 2 == 0 {
+                                        let from = dl_quality.label();
+                                        tier_idx += 1;
+                                        let to = dl_tiers[tier_idx].label();
+                                        let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {from} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed — trying {to}…")));
+                                    } else {
+                                        let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…", dl_quality.label())));
+                                    }
                                     tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
                                 } else {
                                     return Err(format!("Monochrome download failed after {MONOCHROME_DOWNLOAD_ATTEMPTS} attempts: {err}"));
@@ -3028,11 +3072,25 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
                         }
                     }
                     Err(err) => {
+                        if matches!(err, monochrome::ResolveError::NotFlac) && tier_idx + 1 < dl_tiers.len() {
+                            let from = dl_quality.label();
+                            tier_idx += 1;
+                            let to = dl_tiers[tier_idx].label();
+                            let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {from} unavailable — stepping down to {to}…")));
+                            continue;
+                        }
                         if matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::Disabled) {
                             return Err(format!("Monochrome download failed: {err}"));
                         }
                         if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
-                            let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…")));
+                            if tier_idx + 1 < dl_tiers.len() && attempt >= 4 && attempt % 2 == 0 {
+                                let from = dl_quality.label();
+                                tier_idx += 1;
+                                let to = dl_tiers[tier_idx].label();
+                                let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {from} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed — trying {to}…")));
+                            } else {
+                                let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…", dl_quality.label())));
+                            }
                             tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
                         } else {
                             return Err(format!("Monochrome download failed after {MONOCHROME_DOWNLOAD_ATTEMPTS} attempts: {err}"));
@@ -3043,7 +3101,9 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
             return Err("Monochrome download failed.".into());
         }
         if song.source.is_none() && monochrome.enabled() {
+            let mut tier_idx = 0usize;
             for attempt in 1..=MONOCHROME_DOWNLOAD_ATTEMPTS {
+                let dl_quality = dl_tiers[tier_idx];
                 match resolve_monochrome(&innertube.http, monochrome, &monochrome_query(song), dl_quality).await {
                     Ok(resolved) => {
                         let info = monochrome_stream_info(&resolved);
@@ -3057,7 +3117,14 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
                             Err(err) => {
                                 crate::diag::log(&format!("monochrome download transfer attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed for {}: {err}", song.id));
                                 if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
-                                    let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed — retrying…")));
+                                    if tier_idx + 1 < dl_tiers.len() && attempt >= 4 && attempt % 2 == 0 {
+                                        let from = dl_quality.label();
+                                        tier_idx += 1;
+                                        let to = dl_tiers[tier_idx].label();
+                                        let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {from} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed — trying {to}…")));
+                                    } else {
+                                        let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed — retrying…", dl_quality.label())));
+                                    }
                                     tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
                                 } else {
                                     let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome failed {MONOCHROME_DOWNLOAD_ATTEMPTS} times — falling back to YouTube Music.")));
@@ -3067,12 +3134,26 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
                     }
                     Err(err) => {
                         crate::diag::log(&format!("monochrome download resolve attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed for {}: {err}", song.id));
+                        if matches!(err, monochrome::ResolveError::NotFlac) && tier_idx + 1 < dl_tiers.len() {
+                            let from = dl_quality.label();
+                            tier_idx += 1;
+                            let to = dl_tiers[tier_idx].label();
+                            let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {from} unavailable — stepping down to {to}…")));
+                            continue;
+                        }
                         if matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::RateLimited(_) | monochrome::ResolveError::Disabled) {
                             let _ = outgoing.send(Reply::Toast(format!("Download: {err} — falling back to YouTube Music.")));
                             break;
                         }
                         if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
-                            let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…")));
+                            if tier_idx + 1 < dl_tiers.len() && attempt >= 4 && attempt % 2 == 0 {
+                                let from = dl_quality.label();
+                                tier_idx += 1;
+                                let to = dl_tiers[tier_idx].label();
+                                let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {from} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed — trying {to}…")));
+                            } else {
+                                let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome {} attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…", dl_quality.label())));
+                            }
                             tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
                         } else {
                             let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome failed {MONOCHROME_DOWNLOAD_ATTEMPTS} times ({err}) — falling back to YouTube Music.")));
