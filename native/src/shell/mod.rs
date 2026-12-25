@@ -818,6 +818,12 @@ impl Shell {
                 self.maybe_check_update();
             }
             Reply::Storage(stats) => self.storage = stats,
+            Reply::ResetReady => {
+                match std::env::current_exe().map(|exe| std::process::Command::new(exe).arg("--wait-instance").spawn()) {
+                    Ok(Ok(_)) => self.window_request = Some(WindowRequest::Quit),
+                    _ => self.toast("Close and open Mochy again to finish resetting the app.".into()),
+                }
+            }
             Reply::Session(session) => self.restore_session(session),
             Reply::LocalTracks { tracks, scanning } => self.local.accept(tracks, scanning),
             Reply::Outputs(list) => self.accept_outputs(list),

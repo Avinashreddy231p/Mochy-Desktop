@@ -149,6 +149,7 @@ pub enum Reply {
     SongAbout { song_id: String, about: mochy_core::song_about::SongAbout },
     VideoStream { song_id: String, stream: Option<mochy_core::youtube::models::VideoStreamInfo> },
     LocalTracks { tracks: Vec<mochy_core::local::LocalTrack>, scanning: bool },
+    ResetReady,
 }
 
 // what came back from the profile list, either the list after a change, a passcode check, or a problem
@@ -311,6 +312,7 @@ enum Request {
     UpdateSettings(AppSettings),
     StorageStats,
     ClearCache,
+    ResetApp,
     ExportUserData,
     ImportUserData,
     PickMusicFolder,
@@ -392,6 +394,26 @@ impl Backend {
         let (link_outgoing, link_replies) = mpsc::channel();
         let (mcp_tx, mcp_commands) = mpsc::channel();
         let req_loop = requests.clone();
+        // finish a pending full app reset before opening any profile, library, or download store
+        let base_dir = profiles::base_dir();
+        if base_dir.join(".mochy-reset").exists() {
+            if let Ok(entries) = std::fs::read_dir(&base_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    // keep the live single-instance lock & loopback address files intact
+                    if name == "instance.lock" || name == "instance.addr" {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(base_dir.join(".mochy-reset"));
+        }
         let profile_dir = profiles::active_data_dir();
         // Read once before the first frame. A standalone build has no installer seed.
         let path = profile_dir.join("Library.json");
@@ -1074,6 +1096,14 @@ impl Backend {
                                     } else {
                                         "Cache is already clean.".into()
                                     }))
+                                }
+                                Request::ResetApp => {
+                                    let base_dir = profiles::base_dir();
+                                    let marker = base_dir.join(".mochy-reset");
+                                    match std::fs::create_dir_all(&base_dir).and_then(|_| std::fs::write(&marker, b"reset")) {
+                                        Ok(()) => Some(Reply::ResetReady),
+                                        Err(e) => Some(Reply::Toast(format!("Couldn't prepare app reset ({e})."))),
+                                    }
                                 }
                                 Request::ExportUserData => {
                                     export_user_data(&library, &outgoing, &wake).await;
@@ -1795,6 +1825,10 @@ impl Backend {
 
     pub fn clear_cache(&self) {
         let _ = self.requests.send(Request::ClearCache);
+    }
+
+    pub fn reset_app(&self) {
+        let _ = self.requests.send(Request::ResetApp);
     }
 
     pub fn export_user_data(&self) {

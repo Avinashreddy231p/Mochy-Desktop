@@ -69,6 +69,7 @@ pub(crate) struct SettingsUi {
     // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
     pub phone_page: bool,
     pub phone_covers: bool,
+    pub confirm_reset_app: bool,
 }
 
 impl Default for SettingsUi {
@@ -83,6 +84,7 @@ impl Default for SettingsUi {
             save_at: None,
             phone_page: false,
             phone_covers: false,
+            confirm_reset_app: false,
         }
     }
 }
@@ -93,6 +95,7 @@ impl SettingsUi {
         self.category = cat;
         self.phone_page = true;
         self.audio_lab_sub = None;
+        self.confirm_reset_app = false;
         self.devices.reset_sub();
         self.integrations.reset();
         backend.storage_stats();
@@ -104,6 +107,7 @@ impl SettingsUi {
             backend.link_close_pairing();
         }
         self.open = false;
+        self.confirm_reset_app = false;
         self.devices.reset_sub();
         self.integrations.reset();
     }
@@ -220,6 +224,7 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
             shell.settings_ui.category = cat;
             shell.settings_ui.phone_page = true;
             shell.settings_ui.audio_lab_sub = None;
+            shell.settings_ui.confirm_reset_app = false;
             shell.settings_ui.devices.reset_sub();
             shell.settings_ui.integrations.reset();
             if cat == Category::Storage {
@@ -1988,6 +1993,48 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
     if ui.clicked(id("adv-reset")) {
         *reset_defaults = true;
     }
+    if ui.clicked(id("adv-reset-app")) {
+        shell.settings_ui.confirm_reset_app = true;
+    }
+    if ui.clicked(id("adv-reset-app-cancel")) {
+        shell.settings_ui.confirm_reset_app = false;
+    }
+    if ui.clicked(id("adv-reset-app-confirm")) {
+        shell.settings_ui.confirm_reset_app = false;
+        shell.toast("Resetting Mochy and restarting…".into());
+        shell.backend.reset_app();
+    }
+    let reset_app_row = if shell.settings_ui.confirm_reset_app {
+        col()
+            .w_full()
+            .p(12.0)
+            .gap(10.0)
+            .child(text(
+                "This erases all profiles, library data, playlists, history, stats, settings, logins, and cached covers on this computer, then restarts Mochy. Your local music files and cloud accounts stay safe.",
+                font(12.5, DANGER).line_height(1.4),
+            ))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(action_pill(ui, id("adv-reset-app-confirm"), "Erase everything & restart", true, true))
+                    .child(action_pill(ui, id("adv-reset-app-cancel"), "Cancel", false, false)),
+            )
+    } else {
+        row()
+            .w_full()
+            .p(12.0)
+            .gap(10.0)
+            .align_center()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("Reset whole app", bold(13.5, DANGER)))
+                    .child(text("Erase all local data and profiles, and start fresh.", font(12.0, TEXT_SECONDARY))),
+            )
+            .child(action_pill(ui, id("adv-reset-app"), "Reset whole app", true, false))
+    };
     let updates = super::update::section(shell, ui, dirty);
 
     col()
@@ -2001,7 +2048,9 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
             card_group()
                 .child(r_toast)
                 .child(row_divider())
-                .child(row().p(12.0).child(action_pill(ui, id("adv-reset"), "Reset all Settings to Default", true, false))),
+                .child(row().p(12.0).child(action_pill(ui, id("adv-reset"), "Reset all Settings to Default", true, false)))
+                .child(row_divider())
+                .child(reset_app_row),
         )
         .child(updates)
 }
