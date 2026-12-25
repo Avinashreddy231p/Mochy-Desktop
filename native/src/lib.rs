@@ -282,6 +282,14 @@ struct Running {
     close_requested: bool,
     #[cfg(any(target_os = "linux", windows))]
     tray: TrayWindow,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    mini: Option<MiniPlayerWindow>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pending_mini_toggle: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    mini_launch_checked: bool,
+    #[cfg(target_os = "windows")]
+    global_hotkey: Arc<std::sync::atomic::AtomicU8>,
     // the finger on the glass on a touch screen, how fast a flicked list is still gliding, and whether the pointer goes once the finger's gone
     finger: Option<Finger>,
     fling: Option<(f32, f32)>,
@@ -303,6 +311,52 @@ struct TrayWindow {
     pending_show: Option<Option<String>>,
     size: Option<LogicalSize<f32>>,
     maximized: bool,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct MiniPlayerWindow {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    ui: ui::Ui,
+    mode: shell::mini_player::MiniMode,
+    pinned: bool,
+    docked_notch: bool,
+    notch_expanded: bool,
+    notch_leave_at: Option<Instant>,
+    // smooth Dynamic Island spring morph: 0.0 = collapsed notch, 1.0 = expanded bento card
+    morph: f32,
+    morph_vel: f32,
+    notch_w: f32,
+    notch_x_frac: f64,
+    floating_x: Option<i32>,
+    floating_y: Option<i32>,
+    floating_w: Option<f32>,
+    floating_h: Option<f32>,
+    last_scale: f32,
+    last_rgn: Option<(i32, i32, bool, bool, i32, i32)>,
+    last_win_style: Option<(u8, bool, bool)>,
+    lyric_motion: shell::mini_player::LyricMotion,
+    last_frame: Instant,
+    dirty: bool,
+    next_wake: Option<Instant>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl MiniPlayerWindow {
+    fn save_prefs(&self) {
+        shell::mini_player::MiniPrefs {
+            mode: self.mode,
+            pinned: self.pinned,
+            docked_notch: self.docked_notch,
+            notch_x_frac: self.notch_x_frac,
+            floating_x: self.floating_x,
+            floating_y: self.floating_y,
+            floating_w: self.floating_w,
+            floating_h: self.floating_h,
+        }
+        .save();
+    }
 }
 
 // where a finger went down and was last seen, how fast it was going, and whether it has turned into a scroll or a long press
@@ -350,6 +404,11 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.running else { return };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if r.mini.as_ref().is_some_and(|m| m.window.id() == id) {
+            r.mini_event(event_loop, event);
+            return;
+        }
         // events still queued for a window the tray destroyed are dropped
         let Some(window) = r.window.clone().filter(|w| w.id() == id) else { return };
         let scale = window.scale_factor();
@@ -621,6 +680,11 @@ impl ApplicationHandler for App {
             if !r.is_hidden() {
                 r.queue_redraw();
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Some(m) = &mut r.mini {
+                m.dirty = true;
+                m.window.request_redraw();
+            }
         }
     }
 
@@ -647,6 +711,49 @@ impl ApplicationHandler for App {
         if let Some(token) = r.tray.pending_show.take() {
             r.show_window(event_loop, token);
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if !r.mini_launch_checked && r.shell.is_settings_loaded() {
+            r.mini_launch_checked = true;
+            if shell::mini_player::show_on_launch(&r.shell) && r.mini.is_none() {
+                r.toggle_mini_player(event_loop);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let hk = r.global_hotkey.swap(0, std::sync::atomic::Ordering::AcqRel);
+            if hk & 1 != 0 {
+                r.toggle_mini_player(event_loop);
+            }
+            if hk & 2 != 0 {
+                r.shell.toggle_mini_click_through();
+                if let Some(m) = r.mini.as_mut() {
+                    m.last_win_style = None;
+                    m.dirty = true;
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if r.pending_mini_toggle {
+            r.pending_mini_toggle = false;
+            r.toggle_mini_player(event_loop);
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(m) = &mut r.mini {
+            if m.docked_notch
+                && m.notch_expanded
+                && m.notch_leave_at.is_some_and(|at| now.saturating_duration_since(at) >= shell::mini_player::collapse_delay(&r.shell))
+                && !m.ui.dragging(ui::id("mini-seek"))
+            {
+                m.notch_expanded = false;
+                m.notch_leave_at = None;
+                m.dirty = true;
+            }
+            if m.dirty || m.next_wake.is_some_and(|at| now >= at) {
+                m.dirty = false;
+                m.next_wake = None;
+                m.window.request_redraw();
+            }
+        }
         if r.is_hidden() {
             // nothing is drawn, but backend replies and playback keep moving while hidden
             if r.dirty || (r.shell.needs_background() && r.next_background.is_none_or(|at| now >= at)) {
@@ -665,9 +772,21 @@ impl ApplicationHandler for App {
                 return;
             }
             if r.shell.needs_background() {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(r.next_background.unwrap_or(now + BACKGROUND_TICK)));
+                let mut wake = r.next_background.unwrap_or(now + BACKGROUND_TICK);
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if let Some(at) = r.mini.as_ref().and_then(|m| m.next_wake) {
+                    wake = wake.min(at);
+                }
+                event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             } else {
                 r.next_background = None;
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if let Some(at) = r.mini.as_ref().and_then(|m| m.next_wake) {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+                } else {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
                 event_loop.set_control_flow(ControlFlow::Wait);
             }
             return;
@@ -735,6 +854,10 @@ impl ApplicationHandler for App {
         if let Some(at) = r.next_idle_sweep {
             push(at);
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(at) = r.mini.as_ref().and_then(|m| m.next_wake) {
+            push(at);
+        }
         match soonest {
             Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
@@ -772,7 +895,7 @@ impl Running {
 
         let text = gfx::TextSystem::new_fast(wake.clone());
         let mut renderer = gfx::Renderer::new(&gpu, &text);
-        let shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        let shell = shell::Shell::new(&gpu, &mut renderer, wake.clone())?;
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let shell = {
             let mut shell = shell;
@@ -788,6 +911,8 @@ impl Running {
             shell.start_smtc(window_hwnd(&window));
             shell
         };
+        #[cfg(target_os = "windows")]
+        let global_hotkey = Self::spawn_global_hotkeys(wake.clone());
         Ok(Self {
             window: Some(window),
             surface: Some(surface),
@@ -821,6 +946,14 @@ impl Running {
             close_requested: false,
             #[cfg(any(target_os = "linux", windows))]
             tray: TrayWindow::default(),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            mini: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            pending_mini_toggle: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            mini_launch_checked: false,
+            #[cfg(target_os = "windows")]
+            global_hotkey,
             finger: None,
             fling: None,
             lift_pointer: false,
@@ -1195,6 +1328,8 @@ impl Running {
             (shell::WindowRequest::Hide, _) => self.hide_to_tray(),
             #[cfg(any(target_os = "linux", windows))]
             (shell::WindowRequest::Show, _) => self.tray.pending_show = Some(self.shell.take_tray_activation_token()),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            (shell::WindowRequest::ToggleMiniPlayer, _) => self.pending_mini_toggle = true,
             // the rest come from buttons drawn on the window, so there's always one to act on
             (_, None) => {}
             (shell::WindowRequest::Minimize, Some(window)) => window.set_minimized(true),
@@ -1218,6 +1353,471 @@ impl Running {
             return true;
         }
         false
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn toggle_mini_player(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(m) = self.mini.take() {
+            m.save_prefs();
+            return;
+        }
+        let prefs = shell::mini_player::MiniPrefs::load();
+        let (def_mode, def_notch) = shell::mini_player::default_open_mode(&self.shell);
+        let mode = if prefs.floating_w.is_some() || prefs.docked_notch { prefs.mode } else { def_mode };
+        let docked_notch = if prefs.floating_w.is_some() { prefs.docked_notch } else { def_notch };
+        let ears = shell::mini_player::notch_ears(&self.shell);
+        let ear_total = if ears { shell::mini_player::EAR_R * 2.0 } else { 0.0 };
+        let notch_h = shell::mini_player::notch_height(&self.shell);
+        let sz = shell::mini_player::size_scale(&self.shell);
+        let (default_w, default_h) = mode.size();
+        let (default_min_w, default_min_h) = mode.min_size();
+        let (w, h) = if docked_notch {
+            ((shell::mini_player::NOTCH_W + ear_total) * sz, notch_h * sz)
+        } else {
+            (
+                prefs.floating_w.unwrap_or(default_w * sz).max(default_min_w * sz),
+                prefs.floating_h.unwrap_or(default_h * sz).max(default_min_h * sz),
+            )
+        };
+        let (min_w, min_h) = if docked_notch {
+            ((shell::mini_player::NOTCH_MIN_W + ear_total) * sz, notch_h * sz)
+        } else {
+            (default_min_w * sz, default_min_h * sz)
+        };
+        let attrs = WindowAttributes::default()
+            .with_title("Mochy Mini Player")
+            .with_inner_size(LogicalSize::new(w, h))
+            .with_min_inner_size(LogicalSize::new(min_w, min_h))
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(!prefs.docked_notch)
+            .with_window_level(if prefs.pinned {
+                winit::window::WindowLevel::AlwaysOnTop
+            } else {
+                winit::window::WindowLevel::Normal
+            })
+            .with_window_icon(window_icon());
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                diag::log(&format!("Couldn't open mini player window ({e})."));
+                return;
+            }
+        };
+        if docked_notch {
+            Running::position_mini_notch(&window, w, h, prefs.notch_x_frac);
+        } else if let (Some(x), Some(y)) = (prefs.floating_x, prefs.floating_y) {
+            window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
+        let surface = match self.gpu.instance.create_surface(window.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                diag::log(&format!("Couldn't create mini player surface ({e})."));
+                return;
+            }
+        };
+        let caps = surface.get_capabilities(&self.gpu.adapter);
+        let format = self.config.format;
+        let color_space = pick_color_space(&caps, format);
+        let alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+            wgpu::CompositeAlphaMode::PreMultiplied
+        } else if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PostMultiplied) {
+            wgpu::CompositeAlphaMode::PostMultiplied
+        } else {
+            caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto)
+        };
+        let size = surface_size(&window);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode,
+            desired_maximum_frame_latency: 1,
+            view_formats: vec![],
+        };
+        configure_surface(&surface, &self.gpu.device, &config);
+        self.mini = Some(MiniPlayerWindow {
+            window,
+            surface,
+            config,
+            ui: ui::Ui::default(),
+            mode,
+            pinned: prefs.pinned,
+            docked_notch,
+            notch_expanded: false,
+            notch_leave_at: None,
+            morph: if docked_notch { 0.0 } else { 1.0 },
+            morph_vel: 0.0,
+            notch_w: shell::mini_player::NOTCH_W + ear_total,
+            notch_x_frac: prefs.notch_x_frac,
+            floating_x: prefs.floating_x,
+            floating_y: prefs.floating_y,
+            floating_w: prefs.floating_w,
+            floating_h: prefs.floating_h,
+            last_scale: sz,
+            last_rgn: None,
+            last_win_style: None,
+            lyric_motion: shell::mini_player::LyricMotion::default(),
+            last_frame: Instant::now(),
+            dirty: true,
+            next_wake: None,
+        });
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn mini_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(mini) = self.mini.as_mut() else { return };
+        let scale = mini.window.scale_factor();
+        match event {
+            WindowEvent::CloseRequested => {
+                if let Some(m) = self.mini.take() {
+                    m.save_prefs();
+                }
+            }
+            WindowEvent::Moved(pos) => {
+                if mini.docked_notch {
+                    // keep docked notch flush to the top edge while letting the user drag it horizontally
+                    if let Some(monitor) = mini.window.current_monitor().or_else(|| mini.window.primary_monitor()) {
+                        let mon_pos = monitor.position();
+                        let mon_w = monitor.size().width.max(1) as f64;
+                        let phys_w = mini.window.outer_size().width as f64;
+                        let center_x = (pos.x - mon_pos.x) as f64 + phys_w * 0.5;
+                        mini.notch_x_frac = (center_x / mon_w).clamp(0.08, 0.92);
+                        if pos.y != mon_pos.y {
+                            mini.window.set_outer_position(winit::dpi::PhysicalPosition::new(pos.x, mon_pos.y));
+                        }
+                    }
+                } else {
+                    mini.floating_x = Some(pos.x);
+                    mini.floating_y = Some(pos.y);
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if size.width > 0 && size.height > 0 {
+                    mini.config.width = size.width;
+                    mini.config.height = size.height;
+                    configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+                    if !mini.docked_notch {
+                        mini.floating_w = Some((size.width as f64 / scale) as f32);
+                        mini.floating_h = Some((size.height as f64 / scale) as f32);
+                    }
+                    mini.dirty = true;
+                    mini.window.request_redraw();
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                let size = surface_size(&mini.window);
+                if size.width > 0 && size.height > 0 {
+                    mini.config.width = size.width;
+                    mini.config.height = size.height;
+                    configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+                    mini.dirty = true;
+                    mini.window.request_redraw();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let sz = shell::mini_player::size_scale(&self.shell);
+                let (x, y) = ((position.x / scale) as f32 / sz, (position.y / scale) as f32 / sz);
+                mini.ui.input.moved(x, y);
+                if mini.docked_notch {
+                    mini.notch_leave_at = None;
+                    if shell::mini_player::hover_expand(&self.shell) && !mini.notch_expanded {
+                        mini.notch_expanded = true;
+                    }
+                }
+                mini.dirty = true;
+            }
+            WindowEvent::CursorLeft { .. } => {
+                mini.ui.input.left();
+                if mini.docked_notch && mini.notch_expanded && !mini.ui.dragging(ui::id("mini-seek")) {
+                    let at = Instant::now();
+                    mini.notch_leave_at = Some(at);
+                    mini.next_wake = Some(at + shell::mini_player::collapse_delay(&self.shell));
+                }
+                mini.dirty = true;
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let down = state == ElementState::Pressed;
+                // when hover auto-expand is off, clicking the collapsed notch expands it
+                if down && mini.docked_notch && !mini.notch_expanded && !shell::mini_player::hover_expand(&self.shell) {
+                    mini.notch_expanded = true;
+                    mini.notch_leave_at = None;
+                    mini.dirty = true;
+                    return;
+                }
+                let on_drag = down
+                    && mini.ui.input.pointer.is_some_and(|(x, y)| shell::mini_player::is_drag_area(&mini.ui, x, y));
+                if on_drag {
+                    let _ = mini.window.drag_window();
+                } else {
+                    mini.ui.pointer_button(down);
+                }
+                mini.dirty = true;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy, direct, _) = map_scroll_delta(delta, scale, cfg!(target_os = "linux"));
+                mini.ui.input.scrolled(dx, dy, direct);
+                mini.dirty = true;
+            }
+            WindowEvent::RedrawRequested => {
+                self.mini_frame(event_loop);
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn mini_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(mini) = self.mini.as_mut() else { return };
+        let window = mini.window.clone();
+        let size = surface_size(&window);
+        if size.width == 0 || size.height == 0 || window.is_minimized() == Some(true) {
+            return;
+        }
+        let (frame, suboptimal) = match mini.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => (t, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => (t, true),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+                mini.dirty = true;
+                return;
+            }
+            _ => return,
+        };
+
+        let now = Instant::now();
+        let dt = (now - mini.last_frame).as_secs_f32().min(0.05);
+        mini.last_frame = now;
+        let time = self.started.elapsed().as_secs_f32();
+
+        let sz = shell::mini_player::size_scale(&self.shell);
+        let notch_h = shell::mini_player::notch_height(&self.shell);
+        if (sz - mini.last_scale).abs() > 0.005 {
+            mini.last_scale = sz;
+            let (def_w, def_h) = mini.mode.size();
+            let (min_w, min_h) = mini.mode.min_size();
+            if mini.docked_notch {
+                let ear_total = if shell::mini_player::notch_ears(&self.shell) {
+                    shell::mini_player::EAR_R * 2.0
+                } else {
+                    0.0
+                };
+                mini.window.set_min_inner_size(Some(LogicalSize::new(
+                    (shell::mini_player::NOTCH_MIN_W + ear_total) * sz,
+                    notch_h * sz,
+                )));
+            } else {
+                mini.window.set_min_inner_size(Some(LogicalSize::new(min_w * sz, min_h * sz)));
+                let _ = mini.window.request_inner_size(LogicalSize::new(def_w * sz, def_h * sz));
+            }
+            mini.last_rgn = None;
+        }
+
+        // integrate Dynamic Island spring morph toward collapsed (0.0) or expanded (1.0)
+        // throttle OS window resizes so track/lyric changes never overload DX12 swapchain reallocation
+        let mut morphing = false;
+        if mini.docked_notch {
+            let desired_nw = shell::mini_player::desired_notch_width(&self.shell);
+            if !mini.notch_expanded && (desired_nw - mini.notch_w).abs() > 10.0 {
+                mini.notch_w = desired_nw;
+            }
+
+            let target = if mini.notch_expanded { 1.0 } else { 0.0 };
+            let stiffness = 280.0;
+            let damping = 26.0;
+            let force = stiffness * (target - mini.morph) - damping * mini.morph_vel;
+            mini.morph_vel += force * dt;
+            mini.morph += mini.morph_vel * dt;
+            if (target - mini.morph).abs() < 0.015 && mini.morph_vel.abs() < 0.05 {
+                mini.morph = target;
+                mini.morph_vel = 0.0;
+            } else {
+                morphing = true;
+            }
+            let (exp_w, exp_h) = mini.mode.size();
+            let ear_total = if shell::mini_player::notch_ears(&self.shell) {
+                shell::mini_player::EAR_R * 2.0
+            } else {
+                0.0
+            };
+            let exp_total_w = exp_w + ear_total;
+            let t = mini.morph.clamp(0.0, 1.02);
+            let cur_w = (mini.notch_w + (exp_total_w - mini.notch_w) * t).max(shell::mini_player::NOTCH_MIN_W) * sz;
+            let cur_h = (notch_h + (exp_h - notch_h) * t).max(notch_h) * sz;
+            Running::position_mini_notch(&window, cur_w, cur_h, mini.notch_x_frac);
+        } else {
+            mini.morph = 1.0;
+            mini.morph_vel = 0.0;
+        }
+
+        self.shell.pump(&self.gpu, &mut self.renderer);
+        let phys_scale = window.scale_factor() as f32;
+        let eff_scale = phys_scale * sz;
+        let (lw, lh) = (size.width as f32 / eff_scale, size.height as f32 / eff_scale);
+
+        // clip the native Windows HWND silhouette so rounded corners and concave notch ears have zero black artifacts
+        #[cfg(target_os = "windows")]
+        {
+            let ears = mini.docked_notch && shell::mini_player::notch_ears(&self.shell);
+            let m = if mini.docked_notch { mini.morph.clamp(0.0, 1.0) } else { 1.0 };
+            let r_logical = if mini.docked_notch {
+                16.0 + (shell::mini_player::WIN_RADIUS - 16.0) * m
+            } else {
+                shell::mini_player::WIN_RADIUS
+            };
+            let r_px = (r_logical * eff_scale).round() as i32;
+            let ear_px = if ears {
+                (shell::mini_player::EAR_R * eff_scale).round() as i32
+            } else {
+                0
+            };
+            let key = (size.width as i32, size.height as i32, mini.docked_notch, ears, r_px, ear_px);
+            if mini.last_rgn != Some(key) {
+                Self::apply_mini_window_region(&window, size.width as i32, size.height as i32, mini.docked_notch, ears, r_px, ear_px);
+                mini.last_rgn = Some(key);
+            }
+
+            let alpha_u8 = (shell::mini_player::opacity(&self.shell) * 255.0).round().clamp(153.0, 255.0) as u8;
+            let hide_tb = shell::mini_player::hide_taskbar(&self.shell);
+            let ghost = shell::mini_player::click_through(&self.shell);
+            let style_key = (alpha_u8, hide_tb, ghost);
+            if mini.last_win_style != Some(style_key) {
+                Self::apply_mini_window_style(&window, alpha_u8, hide_tb, ghost);
+                mini.last_win_style = Some(style_key);
+            }
+        }
+
+        self.scene.begin(lw, lh, eff_scale);
+        mini.ui.begin(time, dt);
+        let action = shell::mini_player::draw(
+            &mut self.shell,
+            &mut mini.ui,
+            &mut self.scene,
+            &mut self.text,
+            mini.mode,
+            mini.pinned,
+            mini.docked_notch,
+            mini.morph,
+            &mut mini.lyric_motion,
+            time,
+        );
+        let ui_moving = mini.ui.end();
+
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let target = Some((&view, mini.config.format, mini.config.color_space));
+        self.renderer.render(&self.gpu, &mut self.scene, &mut self.text, size.width, size.height, target);
+        drop(view);
+        window.pre_present_notify();
+        self.gpu.queue.present(frame);
+        if suboptimal {
+            mini.config.width = size.width.max(1);
+            mini.config.height = size.height.max(1);
+            configure_surface(&mini.surface, &self.gpu.device, &mini.config);
+        }
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+
+        match action {
+            shell::mini_player::MiniAction::Close => {
+                if let Some(m) = self.mini.take() {
+                    m.save_prefs();
+                }
+                return;
+            }
+            shell::mini_player::MiniAction::ExpandToMain => {
+                self.raise_window(event_loop, None);
+                if let Some(m) = self.mini.take() {
+                    m.save_prefs();
+                }
+                return;
+            }
+            shell::mini_player::MiniAction::ToggleMode => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.mode = m.mode.toggled();
+                    let (w, h) = m.mode.size();
+                    let (min_w, min_h) = m.mode.min_size();
+                    m.window.set_min_inner_size(Some(LogicalSize::new(min_w, min_h)));
+                    if m.docked_notch {
+                        m.notch_expanded = true;
+                        Running::position_mini_notch(&m.window, w + shell::mini_player::EAR_R * 2.0, h, m.notch_x_frac);
+                    } else {
+                        m.floating_w = Some(w);
+                        m.floating_h = Some(h);
+                        let _ = m.window.request_inner_size(LogicalSize::new(w, h));
+                    }
+                    m.save_prefs();
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::TogglePin => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.pinned = !m.pinned;
+                    let level = if m.pinned {
+                        winit::window::WindowLevel::AlwaysOnTop
+                    } else {
+                        winit::window::WindowLevel::Normal
+                    };
+                    m.window.set_window_level(level);
+                    m.save_prefs();
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::ToggleNotch => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.docked_notch = !m.docked_notch;
+                    m.notch_leave_at = None;
+                    if m.docked_notch {
+                        m.notch_expanded = false;
+                        m.morph = 1.0;
+                        m.morph_vel = 0.0;
+                        m.pinned = true;
+                        m.window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+                        m.window.set_resizable(false);
+                        m.window.set_min_inner_size(Some(LogicalSize::new(
+                            shell::mini_player::NOTCH_MIN_W + shell::mini_player::EAR_R * 2.0,
+                            shell::mini_player::NOTCH_H,
+                        )));
+                    } else {
+                        m.notch_expanded = false;
+                        m.morph = 1.0;
+                        m.morph_vel = 0.0;
+                        let (w, h) = m.mode.size();
+                        let (min_w, min_h) = m.mode.min_size();
+                        m.window.set_resizable(true);
+                        m.window.set_min_inner_size(Some(LogicalSize::new(min_w, min_h)));
+                        let fw = m.floating_w.unwrap_or(w).max(min_w);
+                        let fh = m.floating_h.unwrap_or(h).max(min_h);
+                        let _ = m.window.request_inner_size(LogicalSize::new(fw, fh));
+                        if let (Some(fx), Some(fy)) = (m.floating_x, m.floating_y) {
+                            m.window.set_outer_position(winit::dpi::PhysicalPosition::new(fx, fy));
+                        }
+                    }
+                    m.save_prefs();
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::None => {}
+        }
+
+        if let Some(m) = self.mini.as_mut() {
+            let mut wake = if morphing {
+                Some(now + Duration::from_millis(24))
+            } else if ui_moving {
+                Some(now + Duration::from_millis(16))
+            } else {
+                shell::mini_player::next_wakeup(&self.shell).map(|d| now + d)
+            };
+            if let Some(leave_at) = m.notch_leave_at {
+                let collapse_at = leave_at + shell::mini_player::collapse_delay(&self.shell);
+                wake = Some(match wake {
+                    Some(cur) => cur.min(collapse_at),
+                    None => collapse_at,
+                });
+            }
+            m.next_wake = wake;
+        }
     }
 
     // brings the existing window back to the front when a second launch hands off to this one
@@ -1244,7 +1844,191 @@ impl Running {
         }
     }
 
-    // hides the window and keeps the music going, and wayland, which can't hide a window, has it destroyed and rebuilt on show
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn position_mini_notch(window: &Window, lw: f32, lh: f32, x_frac: f64) {
+    let scale = window.scale_factor();
+    let phys_w = (lw as f64 * scale).round() as i32;
+    let phys_h = (lh as f64 * scale).round() as i32;
+    let cur = window.inner_size();
+    // only request an OS resize when physical dimensions actually changed by >= 2px to avoid DX12 swapchain thrashing
+    if (cur.width as i32 - phys_w).abs() >= 2 || (cur.height as i32 - phys_h).abs() >= 2 {
+        let _ = window.request_inner_size(LogicalSize::new(lw, lh));
+    }
+    if let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) {
+        let mon_pos = monitor.position();
+        let mon_size = monitor.size();
+        let mon_w = mon_size.width as i32;
+        let desired_center = (mon_w as f64 * x_frac.clamp(0.0, 1.0)).round() as i32;
+        let x = mon_pos.x + (desired_center - phys_w / 2).clamp(0, (mon_w - phys_w).max(0));
+        let cur_pos = window.outer_position().unwrap_or(winit::dpi::PhysicalPosition::new(x, mon_pos.y));
+        if (cur_pos.x - x).abs() >= 2 || (cur_pos.y - mon_pos.y).abs() >= 2 {
+            window.set_outer_position(winit::dpi::PhysicalPosition::new(x, mon_pos.y));
+        }
+    }
+}
+
+// clips the windows hwnd to the exact rounded card or concave-ear notch silhouette (eliminates black corners & enables click-through in cutouts)
+#[cfg(target_os = "windows")]
+fn apply_mini_window_region(window: &Window, pw: i32, ph: i32, docked_notch: bool, ears: bool, r_px: i32, ear_px: i32) {
+    let Some(hwnd) = window_hwnd(window) else { return };
+    if pw <= 0 || ph <= 0 {
+        return;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
+        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn CreateEllipticRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
+        fn DeleteObject(obj: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowRgn(hwnd: *mut std::ffi::c_void, hrgn: isize, redraw: i32) -> i32;
+    }
+    const RGN_OR: i32 = 2;
+    const RGN_DIFF: i32 = 4;
+
+    unsafe {
+        let rgn = if docked_notch && ears {
+            let r = r_px.max(2);
+            let e = ear_px.max(0);
+            // center pill with flat top edge (top extended above 0) and rounded bottom corners
+            let body = CreateRoundRectRgn(e, -r, pw - e + 1, ph + 1, r * 2, r * 2);
+            if e > 0 {
+                let top_strip = CreateRectRgn(0, 0, pw + 1, e + 1);
+                CombineRgn(body, body, top_strip, RGN_OR);
+                DeleteObject(top_strip);
+
+                let left_cut = CreateEllipticRgn(-e, 0, e + 1, e * 2 + 1);
+                CombineRgn(body, body, left_cut, RGN_DIFF);
+                DeleteObject(left_cut);
+
+                let right_cut = CreateEllipticRgn(pw - e, 0, pw + e + 1, e * 2 + 1);
+                CombineRgn(body, body, right_cut, RGN_DIFF);
+                DeleteObject(right_cut);
+            }
+            body
+        } else {
+            let d = (r_px.max(2)) * 2;
+            CreateRoundRectRgn(0, 0, pw + 1, ph + 1, d, d)
+        };
+        if rgn != 0 {
+            // SetWindowRgn takes ownership of the HRGN on success
+            if SetWindowRgn(hwnd, rgn, 1) == 0 {
+                DeleteObject(rgn);
+            }
+        }
+    }
+}
+
+// registers Ctrl+Alt+M (toggle mini player) and Ctrl+Alt+G (toggle click-through ghost mode) globally on Windows
+#[cfg(target_os = "windows")]
+fn spawn_global_hotkeys(wake: backend::Wake) -> Arc<std::sync::atomic::AtomicU8> {
+    let pending = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let flag = pending.clone();
+    std::thread::Builder::new()
+        .name("mochy-hotkeys".into())
+        .spawn(move || {
+            #[repr(C)]
+            struct Point {
+                x: i32,
+                y: i32,
+            }
+            #[repr(C)]
+            struct Msg {
+                hwnd: *mut std::ffi::c_void,
+                message: u32,
+                wparam: usize,
+                lparam: isize,
+                time: u32,
+                pt: Point,
+            }
+            #[link(name = "user32")]
+            extern "system" {
+                fn RegisterHotKey(hwnd: *mut std::ffi::c_void, id: i32, mods: u32, vk: u32) -> i32;
+                fn UnregisterHotKey(hwnd: *mut std::ffi::c_void, id: i32) -> i32;
+                fn GetMessageW(msg: *mut Msg, hwnd: *mut std::ffi::c_void, min: u32, max: u32) -> i32;
+            }
+            const MOD_ALT: u32 = 0x0001;
+            const MOD_CONTROL: u32 = 0x0002;
+            const MOD_NOREPEAT: u32 = 0x4000;
+            const VK_M: u32 = 0x4D;
+            const VK_G: u32 = 0x47;
+            const WM_HOTKEY: u32 = 0x0312;
+            const HK_MINI: i32 = 1;
+            const HK_GHOST: i32 = 2;
+
+            unsafe {
+                let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+                let ok_m = RegisterHotKey(std::ptr::null_mut(), HK_MINI, mods, VK_M) != 0;
+                let ok_g = RegisterHotKey(std::ptr::null_mut(), HK_GHOST, mods, VK_G) != 0;
+                if !ok_m && !ok_g {
+                    return;
+                }
+                let mut msg = std::mem::zeroed::<Msg>();
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                    if msg.message == WM_HOTKEY {
+                        let bit = match msg.wparam as i32 {
+                            HK_MINI => 1u8,
+                            HK_GHOST => 2u8,
+                            _ => 0u8,
+                        };
+                        if bit != 0 {
+                            flag.fetch_or(bit, std::sync::atomic::Ordering::Release);
+                            wake();
+                        }
+                    }
+                }
+                if ok_m {
+                    UnregisterHotKey(std::ptr::null_mut(), HK_MINI);
+                }
+                if ok_g {
+                    UnregisterHotKey(std::ptr::null_mut(), HK_GHOST);
+                }
+            }
+        })
+        .ok();
+    pending
+}
+
+// applies Win32 extended styles for opacity, hiding from taskbar/Alt+Tab, and click-through ghost mode
+#[cfg(target_os = "windows")]
+fn apply_mini_window_style(window: &Window, alpha: u8, hide_taskbar: bool, click_through: bool) {
+    let Some(hwnd) = window_hwnd(window) else { return };
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
+        fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, val: i32) -> i32;
+        fn SetLayeredWindowAttributes(hwnd: *mut std::ffi::c_void, key: u32, alpha: u8, flags: u32) -> i32;
+    }
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_LAYERED: i32 = 0x0008_0000;
+    const WS_EX_TRANSPARENT: i32 = 0x0000_0020;
+    const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
+    const WS_EX_APPWINDOW: i32 = 0x0004_0000;
+    const LWA_ALPHA: u32 = 0x0000_0002;
+
+    unsafe {
+        let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        ex |= WS_EX_LAYERED;
+        if click_through {
+            ex |= WS_EX_TRANSPARENT;
+        } else {
+            ex &= !WS_EX_TRANSPARENT;
+        }
+        if hide_taskbar {
+            ex |= WS_EX_TOOLWINDOW;
+            ex &= !WS_EX_APPWINDOW;
+        } else {
+            ex &= !WS_EX_TOOLWINDOW;
+        }
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex);
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+}
+
+// closes the window and keeps the music going, and wayland, which can't hide a window, has it destroyed and rebuilt on show
     #[cfg(any(target_os = "linux", windows))]
     fn hide_to_tray(&mut self) {
         let Some(window) = self.window.take() else { return };

@@ -111,6 +111,30 @@ impl Shell {
             None => self.save_volume(),
         }
     }
+
+    pub(crate) fn toggle_mute(&mut self, now: f32) {
+        let cur = self.shown_volume();
+        let next = if cur <= 0.001 {
+            self.volume.prev_volume.clamp(0.15, 1.0)
+        } else {
+            self.volume.prev_volume = cur;
+            0.0
+        };
+        self.move_volume(next, now);
+        self.settle_volume(now);
+    }
+
+    pub(crate) fn adjust_volume(&mut self, delta: f32, now: f32) {
+        let cur = self.shown_volume();
+        let next = (cur + delta).clamp(0.0, 1.0);
+        if (next - cur).abs() > 0.001 {
+            if next > 0.001 {
+                self.volume.prev_volume = next;
+            }
+            self.move_volume(next, now);
+            self.settle_volume(now);
+        }
+    }
 }
 
 // the speaker or the open pill, plus the level as a percentage beside it while it's open

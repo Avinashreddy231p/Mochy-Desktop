@@ -113,6 +113,8 @@ impl Shell {
                 }
                 TrayCommand::HideWindow => self.window_request = Some(WindowRequest::Hide),
                 TrayCommand::ToggleWindow(token) => self.window_request = Some(toggle_window_request(&mut self.tray, token)),
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                TrayCommand::ToggleMiniPlayer => self.window_request = Some(WindowRequest::ToggleMiniPlayer),
                 TrayCommand::Quit => self.window_request = Some(WindowRequest::Quit),
                 _ if self.profiles.gate => {}
                 TrayCommand::PlayPause => self.toggle_play(),

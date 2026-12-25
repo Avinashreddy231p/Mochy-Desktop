@@ -1658,6 +1658,8 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         *dirty = true;
     }
 
+    let r_mini = mini_player_section(shell, ui, dirty);
+
     col()
         .w_full()
         .child(page_title("Customisation"))
@@ -1669,7 +1671,286 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .child(bento_row(shell.phone, c_anim, c_amb)),
         )
         .child(section_title("Fine-tuning"))
-        .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
+        .child(
+            card_group()
+                .child(r_rad)
+                .child(row_divider())
+                .child(r_bq)
+                .child(row_divider())
+                .child(r_eb)
+                .child(row_divider())
+                .child(r_hero),
+        )
+        .child(section_title("Mini player & Notch"))
+        .child(r_mini)
+}
+
+fn mini_pill_row<'a>(
+    ui: &mut Ui,
+    shell: &mut Shell,
+    dirty: &mut bool,
+    row_key: &'static str,
+    title: &'static str,
+    subtitle: &'static str,
+    pref_key: &'static str,
+    opts: &[(&'static str, &'static str)],
+    current: &str,
+) -> El<'a> {
+    let mut pills = row().gap(5.0).scroll_x(id(row_key));
+    for (idx, &(value, label)) in opts.iter().enumerate() {
+        let me = crate::ui::sub(id(row_key), idx as u64 + 1);
+        let on = value == current;
+        if ui.clicked(me) && !on {
+            set_pref(&mut shell.settings, &["appearance", pref_key], json!(value));
+            *dirty = true;
+        }
+        pills = pills.child(action_pill(ui, me, label, false, on));
+    }
+    let copy = col()
+        .w_full()
+        .gap(2.0)
+        .child(text(title, bold(14.0, TEXT)))
+        .child(text(subtitle, font(12.0, TEXT_SECONDARY)));
+    col().w_full().px(14.0).py(10.0).gap(7.0).child(copy).child(pills)
+}
+
+fn mini_player_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    use super::settings_prefs::{
+        mini_click_through, mini_collapse_delay_id, mini_default_mode, mini_hide_taskbar,
+        mini_hover_expand, mini_karaoke, mini_notch_content, mini_notch_ears, mini_notch_height_id,
+        mini_notch_max_w_id, mini_notch_style, mini_opacity, mini_player_scale, mini_player_size,
+        mini_show_on_launch, MINI_OPACITIES, MINI_PLAYER_SIZES,
+    };
+
+    // size
+    let cur_size = mini_player_size(&shell.settings).to_string();
+    let mut size_pills = row().gap(5.0).scroll_x(id("ap-mini-size-strip"));
+    for (idx, &(value, label, _)) in MINI_PLAYER_SIZES.iter().enumerate() {
+        let me = id_at("ap-mini-sz", idx);
+        let on = value == cur_size;
+        if ui.clicked(me) && !on {
+            set_pref(&mut shell.settings, &["appearance", "miniPlayerSize"], json!(value));
+            *dirty = true;
+        }
+        size_pills = size_pills.child(action_pill(ui, me, label, false, on));
+    }
+    let scale_pct = (mini_player_scale(&shell.settings) * 100.0).round() as u32;
+    let r_size = col()
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .gap(7.0)
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(text("Size", bold(14.0, TEXT)))
+                .child(text(
+                    crate::i18n::tr(format!("Scales the floating card and notch ({scale_pct}%)").into()),
+                    font(12.0, TEXT_SECONDARY),
+                )),
+        )
+        .child(size_pills);
+
+    // opacity presets
+    let cur_op = mini_opacity(&shell.settings);
+    let mut op_pills = row().gap(5.0).scroll_x(id("ap-mini-op-strip"));
+    for (idx, &(label, val)) in MINI_OPACITIES.iter().enumerate() {
+        let me = id_at("ap-mini-op", idx);
+        let on = (cur_op - val).abs() < 0.03;
+        if ui.clicked(me) && !on {
+            set_pref(&mut shell.settings, &["appearance", "miniOpacity"], json!(val));
+            *dirty = true;
+        }
+        op_pills = op_pills.child(action_pill(ui, me, label, false, on));
+    }
+    let r_opacity = col()
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .gap(7.0)
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(text("Opacity", bold(14.0, TEXT)))
+                .child(text("Makes the floating mini player and notch see-through", font(12.0, TEXT_SECONDARY))),
+        )
+        .child(op_pills);
+
+    // notch style
+    let cur_style = mini_notch_style(&shell.settings).to_string();
+    let r_style = mini_pill_row(
+        ui,
+        shell,
+        dirty,
+        "ap-mini-style",
+        "Notch style",
+        "Pitch black OLED, subtle album tint, or frosted glass",
+        "miniNotchStyle",
+        &[("black", "Pitch black"), ("tinted", "Album tinted"), ("glass", "Frosted glass")],
+        &cur_style,
+    );
+
+    // notch corner shape
+    let ears = mini_notch_ears(&shell.settings);
+    let cur_shape = if ears { "ears" } else { "pill" };
+    let mut shape_pills = row().gap(5.0);
+    for (idx, (val, label)) in [("ears", "Concave ears"), ("pill", "Floating pill")].into_iter().enumerate() {
+        let me = id_at("ap-mini-shape", idx);
+        let on = val == cur_shape;
+        if ui.clicked(me) && !on {
+            set_pref(&mut shell.settings, &["appearance", "miniNotchEars"], json!(val == "ears"));
+            *dirty = true;
+        }
+        shape_pills = shape_pills.child(action_pill(ui, me, label, false, on));
+    }
+    let r_shape = col()
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .gap(7.0)
+        .child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(text("Notch shape", bold(14.0, TEXT)))
+                .child(text("Top-edge concave ears or a rounded floating pill", font(12.0, TEXT_SECONDARY))),
+        )
+        .child(shape_pills);
+
+    // idle content
+    let cur_content = mini_notch_content(&shell.settings).to_string();
+    let r_content = mini_pill_row(
+        ui,
+        shell,
+        dirty,
+        "ap-mini-content",
+        "Notch idle content",
+        "What shows in the collapsed notch",
+        "miniNotchContent",
+        &[("lyric", "Active lyric"), ("title", "Song & artist"), ("both", "Both (flash title)")],
+        &cur_content,
+    );
+
+    // notch max width
+    let cur_maxw = mini_notch_max_w_id(&shell.settings).to_string();
+    let r_maxw = mini_pill_row(
+        ui,
+        shell,
+        dirty,
+        "ap-mini-maxw",
+        "Notch max width",
+        "How wide the collapsed notch can grow for long lines",
+        "miniNotchMaxW",
+        &[("compact", "300 px"), ("normal", "440 px"), ("wide", "600 px")],
+        &cur_maxw,
+    );
+
+    // notch height
+    let cur_h = mini_notch_height_id(&shell.settings).to_string();
+    let r_height = mini_pill_row(
+        ui,
+        shell,
+        dirty,
+        "ap-mini-height",
+        "Notch height",
+        "Vertical height of the collapsed notch pill",
+        "miniNotchHeight",
+        &[("slim", "Slim (30px)"), ("normal", "Normal (38px)"), ("tall", "Tall (46px)"), ("xtall", "XL (54px)")],
+        &cur_h,
+    );
+
+    // collapse delay
+    let cur_delay = mini_collapse_delay_id(&shell.settings).to_string();
+    let r_delay = mini_pill_row(
+        ui,
+        shell,
+        dirty,
+        "ap-mini-delay",
+        "Collapse delay",
+        "How long the notch waits after your cursor leaves",
+        "miniCollapseDelay",
+        &[("fast", "Fast (150ms)"), ("normal", "Normal (320ms)"), ("relaxed", "Relaxed (700ms)")],
+        &cur_delay,
+    );
+
+    // default open mode
+    let cur_def = mini_default_mode(&shell.settings).to_string();
+    let r_default = mini_pill_row(
+        ui,
+        shell,
+        dirty,
+        "ap-mini-def",
+        "Default open mode",
+        "Starting layout when opening the mini player",
+        "miniDefaultMode",
+        &[("lyrics", "Bento lyrics"), ("compact", "Compact cover"), ("notch", "Docked notch")],
+        &cur_def,
+    );
+
+    // toggles
+    let karaoke = mini_karaoke(&shell.settings);
+    let hover_exp = mini_hover_expand(&shell.settings);
+    let hide_tb = mini_hide_taskbar(&shell.settings);
+    let ghost = mini_click_through(&shell.settings);
+    let on_launch = mini_show_on_launch(&shell.settings);
+
+    let (r_karaoke, f_karaoke) = toggle_row(ui, id("ap-mini-karaoke"), Some("lyrics"), "Karaoke fill", karaoke);
+    let (r_hover, f_hover) = toggle_row(ui, id("ap-mini-hover"), Some("pointer"), "Hover auto-expand", hover_exp);
+    let (r_tb, f_tb) = toggle_row(ui, id("ap-mini-tb"), Some("winMin"), "Hide from taskbar & Alt+Tab", hide_tb);
+    let (r_ghost, f_ghost) = toggle_row(ui, id("ap-mini-ghost"), Some("lock"), "Click-through (ghost) mode", ghost);
+    let (r_launch, f_launch) = toggle_row(ui, id("ap-mini-launch"), Some("pip"), "Show on launch", on_launch);
+
+    if f_karaoke {
+        set_pref(&mut shell.settings, &["appearance", "miniKaraoke"], json!(!karaoke));
+        *dirty = true;
+    }
+    if f_hover {
+        set_pref(&mut shell.settings, &["appearance", "miniHoverExpand"], json!(!hover_exp));
+        *dirty = true;
+    }
+    if f_tb {
+        set_pref(&mut shell.settings, &["appearance", "miniHideTaskbar"], json!(!hide_tb));
+        *dirty = true;
+    }
+    if f_ghost {
+        set_pref(&mut shell.settings, &["appearance", "miniClickThrough"], json!(!ghost));
+        *dirty = true;
+    }
+    if f_launch {
+        set_pref(&mut shell.settings, &["appearance", "miniShowOnLaunch"], json!(!on_launch));
+        *dirty = true;
+    }
+
+    card_group()
+        .child(r_size)
+        .child(row_divider())
+        .child(r_opacity)
+        .child(row_divider())
+        .child(r_style)
+        .child(row_divider())
+        .child(r_shape)
+        .child(row_divider())
+        .child(r_content)
+        .child(row_divider())
+        .child(r_maxw)
+        .child(row_divider())
+        .child(r_height)
+        .child(row_divider())
+        .child(r_delay)
+        .child(row_divider())
+        .child(r_default)
+        .child(row_divider())
+        .child(r_karaoke)
+        .child(row_divider())
+        .child(r_hover)
+        .child(row_divider())
+        .child(r_tb)
+        .child(row_divider())
+        .child(r_ghost)
+        .child(row_divider())
+        .child(r_launch)
 }
 
 // the app's language: the computer's own, or english, korean, spanish, french, portuguese whatever the computer uses

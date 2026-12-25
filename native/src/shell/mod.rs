@@ -8,6 +8,8 @@ mod lyrics;
 mod lyrics_anim;
 mod lyrics_menu;
 mod mcp;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) mod mini_player;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris_bridge;
 mod onboarding;
@@ -1016,6 +1018,18 @@ impl Shell {
         self.hidden
     }
 
+    pub fn is_settings_loaded(&self) -> bool {
+        self.settings_loaded
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn toggle_mini_click_through(&mut self) -> bool {
+        let next = !settings_prefs::mini_click_through(&self.settings);
+        settings_prefs::set_pref(&mut self.settings, &["appearance", "miniClickThrough"], serde_json::json!(next));
+        self.backend.update_settings(self.settings.clone());
+        next
+    }
+
     pub fn is_restricted(&self) -> bool {
         self.restricted
     }
@@ -1753,6 +1767,10 @@ impl Shell {
         }
         if ui.clicked(id("pill-expand")) && self.current.is_some() {
             self.full_open = true;
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if ui.clicked(id("pill-mini")) {
+            self.window_request = Some(WindowRequest::ToggleMiniPlayer);
         }
         if ui.clicked(id("pill-play")) {
             self.toggle_play();

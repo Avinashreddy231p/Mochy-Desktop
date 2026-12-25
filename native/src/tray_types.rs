@@ -5,6 +5,7 @@ pub enum TrayCommand {
     ShowWindow(Option<String>),
     HideWindow,
     ToggleWindow(Option<String>),
+    ToggleMiniPlayer,
     PlayPause,
     Next,
     Previous,

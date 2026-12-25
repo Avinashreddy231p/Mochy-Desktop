@@ -31,6 +31,9 @@ pub enum WindowRequest {
     Show,
     #[cfg(any(target_os = "linux", windows))]
     Hide,
+    // opens or closes the floating always-on-top mini player window
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    ToggleMiniPlayer,
 }
 
 // where the pill ends at the top, so the queue pane's header can sit just below it

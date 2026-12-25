@@ -176,16 +176,30 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .opacity(if has_song { 1.0 } else { 0.35 })
         .child(icon("expand", 14.0, TEXT_SECONDARY.lerp(TEXT, expand_lit)));
 
+    let mini_id = id("pill-mini");
+    let mini_lit = hover(ui, mini_id);
+    let mini_press = bounce(ui, mini_id, 1.0, 0.92);
+    let mini_btn = row()
+        .id(mini_id)
+        .size(30.0, 30.0)
+        .radius(8.0)
+        .center()
+        .no_shrink()
+        .bg(SURFACE_HOVER.with_alpha(mini_lit))
+        .scale(mini_press)
+        .child(icon("pip", 14.0, TEXT_SECONDARY.lerp(TEXT, mini_lit)));
+
     let right = row()
         .grow(3.0)
         .w(0.0)
-        .min_w(if m.compact { 104.0 } else { 180.0 })
+        .min_w(if m.compact { 134.0 } else { 212.0 })
         .gap(4.0)
         .align_center()
         .justify_end()
         .child(mode_button(ui, id("pill-lyrics"), "lyrics", 30.0, false, pane_on(PaneTab::Lyrics)))
         .child(mode_button(ui, id("pill-queue"), "queue", 30.0, false, pane_on(PaneTab::Queue)))
         .child_if(!m.compact, || volume::mini(shell, ui))
+        .child_if(!crate::system::MOBILE, || mini_btn)
         .child(expand_btn);
 
     let accent = super::module_theme::accent(shell, &url);

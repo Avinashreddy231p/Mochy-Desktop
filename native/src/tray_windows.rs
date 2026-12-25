@@ -10,6 +10,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 pub use crate::tray_types::{TrayCommand, TraySnapshot};
 
 const ID_TOGGLE: &str = "mochy-toggle";
+const ID_MINI: &str = "mochy-mini";
 const ID_PLAY: &str = "mochy-play";
 const ID_NEXT: &str = "mochy-next";
 const ID_PREV: &str = "mochy-prev";
@@ -44,6 +45,7 @@ impl TrayService {
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             let cmd = match event.id.0.as_str() {
                 ID_TOGGLE => TrayCommand::ToggleWindow(None),
+                ID_MINI => TrayCommand::ToggleMiniPlayer,
                 ID_PLAY => TrayCommand::PlayPause,
                 ID_NEXT => TrayCommand::Next,
                 ID_PREV => TrayCommand::Previous,
@@ -107,6 +109,7 @@ fn build_menu(s: &TraySnapshot) -> Menu {
     }
     let toggle = if s.window_visible { "Hide Mochy" } else { "Show Mochy" };
     let _ = menu.append(&MenuItem::with_id(ID_TOGGLE, crate::i18n::tr_str(toggle), true, None));
+    let _ = menu.append(&MenuItem::with_id(ID_MINI, crate::i18n::tr_str("Mini Player"), true, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
     let play = if s.playing { "Pause" } else { "Play" };
     let _ = menu.append(&MenuItem::with_id(ID_PLAY, crate::i18n::tr_str(play), s.can_control && s.has_track, None));

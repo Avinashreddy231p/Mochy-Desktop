@@ -186,6 +186,109 @@ pub(crate) fn pref_str<'a>(settings: &'a AppSettings, path: &[&str], default: &'
     dig(&settings.prefs, path).and_then(Value::as_str).unwrap_or(default)
 }
 
+pub(crate) const MINI_PLAYER_SIZES: &[(&str, &str, f32)] = &[
+    ("xs", "V. small", 0.78),
+    ("sm", "Small", 0.88),
+    ("md", "Medium", 1.00),
+    ("lg", "Large", 1.15),
+    ("xl", "XL", 1.32),
+    ("xxl", "XXL", 1.50),
+];
+
+pub(crate) fn mini_player_size(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniPlayerSize"], "md")
+}
+
+pub(crate) fn mini_player_scale(settings: &AppSettings) -> f32 {
+    let cur = mini_player_size(settings);
+    MINI_PLAYER_SIZES.iter().find(|(id, _, _)| *id == cur).map_or(1.0, |(_, _, s)| *s)
+}
+
+pub(crate) const MINI_OPACITIES: &[(&str, f32)] = &[
+    ("60%", 0.60),
+    ("75%", 0.75),
+    ("85%", 0.85),
+    ("95%", 0.95),
+    ("100%", 1.00),
+];
+
+pub(crate) fn mini_opacity(settings: &AppSettings) -> f32 {
+    pref_f32(settings, &["appearance", "miniOpacity"], 1.0).clamp(0.60, 1.00)
+}
+
+pub(crate) fn mini_notch_style(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniNotchStyle"], "black")
+}
+
+pub(crate) fn mini_notch_ears(settings: &AppSettings) -> bool {
+    pref_bool(settings, &["appearance", "miniNotchEars"], true)
+}
+
+pub(crate) fn mini_notch_content(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniNotchContent"], "lyric")
+}
+
+pub(crate) fn mini_karaoke(settings: &AppSettings) -> bool {
+    pref_bool(settings, &["appearance", "miniKaraoke"], true)
+}
+
+pub(crate) fn mini_notch_max_w(settings: &AppSettings) -> f32 {
+    match pref_str(settings, &["appearance", "miniNotchMaxW"], "normal") {
+        "compact" => 300.0,
+        "wide" => 600.0,
+        _ => 440.0,
+    }
+}
+
+pub(crate) fn mini_notch_max_w_id(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniNotchMaxW"], "normal")
+}
+
+pub(crate) fn mini_notch_height_id(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniNotchHeight"], "normal")
+}
+
+pub(crate) fn mini_notch_height(settings: &AppSettings) -> f32 {
+    match mini_notch_height_id(settings) {
+        "slim" => 30.0,
+        "tall" => 46.0,
+        "xtall" => 54.0,
+        _ => 38.0,
+    }
+}
+
+pub(crate) fn mini_hover_expand(settings: &AppSettings) -> bool {
+    pref_bool(settings, &["appearance", "miniHoverExpand"], true)
+}
+
+pub(crate) fn mini_collapse_delay_ms(settings: &AppSettings) -> u64 {
+    match pref_str(settings, &["appearance", "miniCollapseDelay"], "normal") {
+        "fast" => 150,
+        "relaxed" => 700,
+        _ => 320,
+    }
+}
+
+pub(crate) fn mini_collapse_delay_id(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniCollapseDelay"], "normal")
+}
+
+pub(crate) fn mini_default_mode(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniDefaultMode"], "lyrics")
+}
+
+pub(crate) fn mini_hide_taskbar(settings: &AppSettings) -> bool {
+    pref_bool(settings, &["appearance", "miniHideTaskbar"], false)
+}
+
+pub(crate) fn mini_click_through(settings: &AppSettings) -> bool {
+    pref_bool(settings, &["appearance", "miniClickThrough"], false)
+}
+
+pub(crate) fn mini_show_on_launch(settings: &AppSettings) -> bool {
+    pref_bool(settings, &["appearance", "miniShowOnLaunch"], false)
+}
+
 pub(crate) fn set_pref(settings: &mut AppSettings, path: &[&str], val: Value) {
     if !settings.prefs.is_object() {
         settings.prefs = json!({});
