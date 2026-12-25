@@ -175,9 +175,8 @@ pub fn read(path: &Path, device_id: &str, events_since: i64) -> rusqlite::Result
         }
     }
     for (pid, name, cover, description) in names {
-        if let Some(ids) = members.remove(&pid) {
-            remote.playlists.push(RemotePlaylist { id: pid, name, song_ids: ids, cover, description, cover_bytes: None });
-        }
+        let ids = members.remove(&pid).unwrap_or_default();
+        remote.playlists.push(RemotePlaylist { id: pid, name, song_ids: ids, cover, description, cover_bytes: None });
     }
 
     // events_since and the mark handed back stay on the phone's own clock, it's only ever compared with the phone's own column

@@ -1,7 +1,7 @@
 // the devices page in settings, a hero card, paired devices with a control pill, pairing by code, barcode or nearby peers, and each device's permissions
 
 use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, toggle_row};
-use super::settings_prefs::animations_enabled;
+use super::settings_prefs::{animations_enabled, auto_show_device_playlists, set_pref};
 use super::Shell;
 use crate::gfx::{Color, Rect};
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
@@ -258,6 +258,19 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         *dirty = true;
     }
 
+    let auto_show = auto_show_device_playlists(&shell.settings);
+    let (auto_show_row, flip_auto_show) = toggle_row(
+        ui,
+        id("dev-auto-playlists"),
+        Some("library"),
+        "Show device playlists in Playlists",
+        auto_show,
+    );
+    if flip_auto_show {
+        set_pref(&mut shell.settings, &["devices", "autoShowDevicePlaylists"], json!(!auto_show));
+        *dirty = true;
+    }
+
     let note_el = shell.settings_ui.devices.pair_note.as_ref().map(|(msg, err)| {
         text(crate::i18n::tr(msg.clone().into()), font(12.5, if *err { RED } else { GREEN })).margin(8.0, 0.0, 0.0, 8.0)
     });
@@ -270,7 +283,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .child(add_btn)
         .child_opt(note_el)
         .child(section_title("Options"))
-        .child(card_group().child(name_row).child(row_divider()).child(share_row))
+        .child(card_group().child(name_row).child(row_divider()).child(share_row).child(row_divider()).child(auto_show_row))
 }
 
 fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {

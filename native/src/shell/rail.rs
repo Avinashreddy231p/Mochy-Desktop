@@ -233,7 +233,8 @@ struct RailPlaylist {
 fn rail_playlists(shell: &Shell) -> Vec<RailPlaylist> {
     let Some(snap) = shell.library.snapshot() else { return Vec::new() };
     let mine = snap.playlists.iter();
-    let kept = snap.device_playlists.iter().filter(|p| p.in_my_playlists);
+    let auto_show = super::settings_prefs::auto_show_device_playlists(&shell.settings);
+    let kept = snap.device_playlists.iter().filter(|p| auto_show || p.in_my_playlists);
     mine.chain(kept)
         .map(|p| {
             // a picked picture is a path on disk; a drawn style key has no picture, so the songs' covers stand in

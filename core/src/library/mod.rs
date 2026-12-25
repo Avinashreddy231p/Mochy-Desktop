@@ -929,9 +929,6 @@ impl Library {
         let mut new_covers = Vec::new();
         for p in remote.playlists {
             let ids: Vec<String> = p.song_ids.into_iter().filter(|id| store.songs.contains_key(id)).collect();
-            if ids.is_empty() {
-                continue;
-            }
             let cover = if let Some(bytes) = p.cover_bytes.filter(|b| !b.is_empty()) {
                 let safe_dev: String = device_id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
                 let safe_pid: String = p.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();

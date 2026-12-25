@@ -2194,7 +2194,9 @@ impl LinkHub {
                         self.pushed_lists.write().await.insert(id.to_string(), list_mark);
                         summary.push(format!("sent {} changes", entries.len() + extra.len()));
                     }
-                    Ok(r) if r.status().as_u16() == 403 => {}
+                    Ok(r) if r.status().as_u16() == 403 => {
+                        summary.push(format!("{} refused changes (library sync off there)", device.name));
+                    }
                     _ => return Err(format!("Couldn't send changes to {}", device.name)),
                 }
             }
@@ -2206,6 +2208,7 @@ impl LinkHub {
             let remote = if device.kind == KIND {
                 let r = self.signed(&self.client, format!("{}/library.json", base), (&live.id, &live.key), None).timeout(Duration::from_secs(180)).send().await.map_err(|e| e.to_string())?;
                 if r.status().as_u16() == 403 {
+                    summary.push(format!("skipped pull (library sync off on {})", device.name));
                     None
                 } else {
                     let v: Value = r.json().await.map_err(|e| e.to_string())?;
@@ -2214,6 +2217,7 @@ impl LinkHub {
             } else {
                 let r = self.signed(&self.client, format!("{}/library", base), (&live.id, &live.key), None).timeout(Duration::from_secs(180)).send().await.map_err(|e| e.to_string())?;
                 if r.status().as_u16() == 403 {
+                    summary.push(format!("skipped pull (library sync off on {})", device.name));
                     None
                 } else if !r.status().is_success() {
                     return Err(format!("{} didn't send its library ({})", device.name, r.status().as_u16()));

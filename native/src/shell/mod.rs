@@ -2006,7 +2006,8 @@ impl Shell {
             }
             Tab::Library => {
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let (view, action) = self.library.view(ui, &mut covers, &frame);
+                let auto_show = settings_prefs::auto_show_device_playlists(&self.settings);
+                let (view, action) = self.library.view(ui, &mut covers, &frame, auto_show);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 match action {

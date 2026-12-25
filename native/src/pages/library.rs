@@ -155,7 +155,7 @@ impl LibraryPage {
         }
     }
 
-    pub fn view<'a>(&'a mut self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame) -> (El<'a>, LibraryAction) {
+    pub fn view<'a>(&'a mut self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, auto_show_device: bool) -> (El<'a>, LibraryAction) {
         let mut action = LibraryAction::None;
         for i in 0..FILTERS.len() {
             if ui.clicked(id_at("lib-chip", i)) {
@@ -211,7 +211,7 @@ impl LibraryPage {
         match this.filter {
             0 => {
                 page = page.child(stats_card(covers, snap, width).margin(18.0, 0.0, 0.0, 0.0));
-                page = page.child(category_cards(ui, snap, &mut action).margin(12.0, 0.0, 0.0, 0.0));
+                page = page.child(category_cards(ui, snap, auto_show_device, &mut action).margin(12.0, 0.0, 0.0, 0.0));
                 let pinned: Vec<(usize, &PlaylistSummary)> = snap.playlists.iter().enumerate().filter(|(_, p)| p.is_pinned).collect();
                 if !pinned.is_empty() {
                     let mut tiles = row().wrap().align_start().gap(TILE_GAP);
@@ -230,8 +230,8 @@ impl LibraryPage {
                 for (i, p) in snap.playlists.iter().enumerate() {
                     tiles = tiles.child(this.tile(ui, covers, p, i, &mut action));
                 }
-                // a device's playlists the listener chose to keep among their own, still read-only and labelled with the device
-                for (i, p) in snap.device_playlists.iter().enumerate().filter(|(_, p)| p.in_my_playlists) {
+                // a device's playlists the listener chose (or enabled auto-show) to keep among their own, still read-only and labelled with the device
+                for (i, p) in snap.device_playlists.iter().enumerate().filter(|(_, p)| auto_show_device || p.in_my_playlists) {
                     let choice = this.device_choices.get(i).and_then(Option::as_ref);
                     tiles = tiles.child(device_tile(ui, covers, p, choice, i, &mut action));
                 }
@@ -333,10 +333,15 @@ fn stats_card<'a>(covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32
 }
 
 // 4 compact bento shortcut cards
-fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut LibraryAction) -> El<'a> {
+fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, auto_show_device: bool, action: &mut LibraryAction) -> El<'a> {
+    let shown_device = if auto_show_device {
+        snap.device_playlists.len()
+    } else {
+        snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()
+    };
     let cards: [(&'static str, &'static str, String, usize); 4] = [
         ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), 2),
-        ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()), 1),
+        ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + shown_device), 1),
         ("clock", "Played lately", song_count(snap.recent_songs.len()), 3),
         ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), 4),
     ];

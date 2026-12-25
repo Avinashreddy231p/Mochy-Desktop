@@ -145,6 +145,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Animations", keywords: "motion springs", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Storage & backups", keywords: "cache export import json", cat: Category::Storage, sub: None },
     SearchEntry { title: "Device integration", keywords: "phone pair remote sync", cat: Category::Devices, sub: None },
+    SearchEntry { title: "Show device playlists in Playlists", keywords: "mirror synced device playlists auto show library sidebar", cat: Category::Devices, sub: None },
     SearchEntry { title: "Local music folders", keywords: "flac mp3 m4a local", cat: Category::Local, sub: None },
     SearchEntry { title: "Use my source order", keywords: "lyrics provider order priority custom sort override", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Reset whole app", keywords: "factory reset erase wipe clear all data profiles start fresh", cat: Category::Advanced, sub: None },
@@ -330,6 +331,11 @@ pub(crate) fn yt_video_enabled(s: &AppSettings) -> bool {
 
 pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
     pref_bool(s, &["onboarding", "completed"], false)
+}
+
+// automatically show synced playlists from paired devices inside Library -> Playlists and the sidebar rail
+pub(crate) fn auto_show_device_playlists(s: &AppSettings) -> bool {
+    pref_bool(s, &["devices", "autoShowDevicePlaylists"], false)
 }
 
 pub(crate) fn profile_name(s: &AppSettings) -> String {
