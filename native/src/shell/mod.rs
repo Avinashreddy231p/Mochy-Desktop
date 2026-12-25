@@ -842,6 +842,9 @@ impl Shell {
                 self.modules.list = list;
             }
             Reply::ModuleCatalog(result) => self.modules.accept_catalog(result),
+            Reply::MonochromeStatus(status) => {
+                self.modules.accept_monochrome(status);
+            }
             Reply::McpStatus(status) => {
                 self.mcp_status = status;
             }

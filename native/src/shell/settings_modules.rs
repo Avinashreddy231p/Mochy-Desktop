@@ -7,6 +7,7 @@ use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, id_pair, row, text, text_raw, El, Ui};
 use crate::widgets::{hover, text_field, toggle_switch, TextFieldOpts};
 use mochy_core::modules::{CatalogEntry, Module};
+use mochy_core::monochrome;
 
 #[derive(Default)]
 pub(crate) struct ModulesUi {
@@ -17,6 +18,12 @@ pub(crate) struct ModulesUi {
     catalog_open: bool,
     catalog_loading: bool,
     catalog: Option<Result<Vec<CatalogEntry>, String>>,
+    // built-in monochrome lossless flac module state
+    monochrome: Option<monochrome::StatusSnapshot>,
+    mono_asked: bool,
+    mono_open: bool,
+    mono_busy: bool,
+    mono_link: String,
     // the module whose page is open in the list, and the text fields' values while they're typed
     open: Option<String>,
     drafts: std::collections::HashMap<(String, String), String>,
@@ -28,6 +35,11 @@ impl ModulesUi {
     pub fn accept_catalog(&mut self, result: Result<Vec<CatalogEntry>, String>) {
         self.catalog_loading = false;
         self.catalog = Some(result);
+    }
+
+    pub fn accept_monochrome(&mut self, status: monochrome::StatusSnapshot) {
+        self.mono_busy = false;
+        self.monochrome = Some(status);
     }
 }
 
@@ -59,6 +71,10 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.modules.asked = true;
         shell.backend.modules();
     }
+    if !shell.modules.mono_asked {
+        shell.modules.mono_asked = true;
+        shell.backend.monochrome_status();
+    }
     let add = id("mod-add");
     let zip_btn = id("mod-zip");
     let (field, _, submitted) = text_field(ui, id("mod-link"), &mut shell.modules.link, TextFieldOpts { placeholder: "Paste a module URL or .zip link", max_len: 300, icon: Some("link"), ..TextFieldOpts::default() });
@@ -81,7 +97,11 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .child(action_pill(ui, zip_btn, "Import .zip", false, false).no_shrink()),
     );
 
-    let mut page = col().w_full().child(page_title("Modules")).child(adder)
+    let mut page = col().w_full().child(page_title("Modules"))
+        .child(section_title("Built-in"))
+        .child(monochrome_card(shell, ui))
+        .child(section_title("Custom modules"))
+        .child(adder)
         .child(catalog(shell, ui));
     let modules = shell.modules.list.clone();
     if modules.is_empty() {
@@ -261,4 +281,170 @@ pub(super) fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &mo
             col().gap(6.0).child(title).child(field).child(row().gap(4.0).child(icon("check", 11.0, TEXT_TERTIARY)).child(text("Press return to save", font(11.5, TEXT_TERTIARY))))
         }
     }
+}
+
+fn monochrome_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let status = shell.modules.monochrome.clone();
+    let enabled = status.as_ref().map_or(true, |s| s.enabled);
+    let has_session = status.as_ref().is_some_and(|s| s.has_live_session);
+    let has_custom_healthy = status.as_ref().is_some_and(|s| {
+        s.servers.iter().any(|srv| !srv.built_in && srv.down_reason.is_none() && srv.rate_limit_remaining_s == 0)
+    });
+    let active_green = Color::rgba(0.20, 0.83, 0.60, 1.0);
+    let warn_amber = Color::rgba(0.98, 0.75, 0.14, 1.0);
+    let down_red = Color::rgba(0.97, 0.44, 0.44, 1.0);
+    let muted_gray = Color::WHITE.with_alpha(0.35);
+
+    let (indicator_color, indicator_label) = if !enabled {
+        (muted_gray, "Off")
+    } else if has_session || has_custom_healthy {
+        (active_green, "Active")
+    } else {
+        (warn_amber, "Check needed")
+    };
+
+    let me = id("mono-row");
+    let toggle = id("mono-on");
+    if ui.clicked(toggle) {
+        shell.backend.monochrome_set_enabled(!enabled);
+    } else if ui.clicked(me) {
+        shell.modules.mono_open = !shell.modules.mono_open;
+    }
+    let lit = hover(ui, me);
+    let badge = row().size(40.0, 40.0).radius(12.0).center().no_shrink().bg(Color::WHITE).child(text("M", bold(17.0, Color::BLACK)));
+    let active_pill = row().px(8.0).py(2.0).gap(5.0).radius(999.0).align_center()
+        .bg(indicator_color.with_alpha(0.14))
+        .child(div().size(6.0, 6.0).radius(999.0).no_shrink().bg(indicator_color))
+        .child(text(indicator_label, bold(11.0, indicator_color)));
+    let stream_q = status.as_ref().map(|s| s.stream_quality).unwrap_or_default();
+    let dl_q = status.as_ref().map(|s| s.download_quality).unwrap_or_default();
+    let q_chip = if stream_q == monochrome::Quality::Lossless { "FLAC" } else { stream_q.label() };
+    let chips = row().gap(6.0).align_center()
+        .child(active_pill)
+        .child(row().px(8.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.1)).child(text(q_chip, bold(11.0, TEXT_SECONDARY))))
+        .child(row().px(8.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.1)).child(text("Built-in", bold(11.0, TEXT_SECONDARY))));
+    let head = row()
+        .id(me)
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .gap(14.0)
+        .radius(20.0)
+        .align_center()
+        .bg(Color::WHITE.with_alpha(0.04 * lit))
+        .child(badge)
+        .child(col().grow(1.0).min_w(0.0).gap(5.0)
+            .child(row().gap(8.0).align_center()
+                .child(text("Monochrome", bold(14.5, TEXT).lines(1)))
+                .child(text("v3.0", font(12.0, TEXT_TERTIARY))))
+            .child(chips))
+        .child(div().id(toggle).child(toggle_switch(ui, toggle, enabled)));
+    let mut group = card_group().child(head);
+    if !shell.modules.mono_open {
+        return group;
+    }
+    let mut details = col().w_full().gap(10.0).pad(0.0, 16.0, 14.0, 68.0)
+        .child(text("Audio streaming and downloads, tried before YouTube Music. No account needed.", font(13.0, TEXT_SECONDARY).line_height(1.4)));
+    let mut stream_chips = row().gap(6.0).wrap();
+    for (idx, q) in monochrome::Quality::ALL.iter().enumerate() {
+        let chip = id_at("mono-sq", idx);
+        let on = *q == stream_q;
+        if ui.clicked(chip) && !on {
+            shell.backend.monochrome_set_stream_quality(*q);
+        }
+        let lit_q = hover(ui, chip);
+        stream_chips = stream_chips.child(
+            row().id(chip).px(12.0).py(6.0).radius(999.0)
+                .bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit_q) })
+                .child(text(q.label(), bold(12.0, if on { Color::BLACK } else { TEXT }))),
+        );
+    }
+    let mut dl_chips = row().gap(6.0).wrap();
+    for (idx, q) in monochrome::Quality::ALL.iter().enumerate() {
+        let chip = id_at("mono-dq", idx);
+        let on = *q == dl_q;
+        if ui.clicked(chip) && !on {
+            shell.backend.monochrome_set_download_quality(*q);
+        }
+        let lit_q = hover(ui, chip);
+        dl_chips = dl_chips.child(
+            row().id(chip).px(12.0).py(6.0).radius(999.0)
+                .bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit_q) })
+                .child(text(q.label(), bold(12.0, if on { Color::BLACK } else { TEXT }))),
+        );
+    }
+    details = details
+        .child(col().gap(6.0).child(text("Streaming quality", bold(12.5, TEXT_SECONDARY))).child(stream_chips))
+        .child(col().gap(6.0).child(text("Download quality", bold(12.5, TEXT_SECONDARY))).child(dl_chips));
+    let servers = status.as_ref().map(|s| s.servers.clone()).unwrap_or_default();
+    for (i, srv) in servers.iter().enumerate() {
+        let kind = match srv.server.kind {
+            monochrome::Kind::Conductor => "Conductor",
+            monochrome::Kind::Streamer => "Streamer",
+            monochrome::Kind::Relay => "Relay",
+        };
+        let (srv_dot, state_note) = if srv.rate_limit_remaining_s > 0 {
+            (warn_amber, Some(format!("Busy · retry in {}s", srv.rate_limit_remaining_s)))
+        } else if let Some(reason) = srv.down_reason.clone() {
+            (down_red, Some(reason))
+        } else if srv.built_in && !has_session {
+            (warn_amber, None)
+        } else {
+            (active_green, None)
+        };
+        let mut info = col().grow(1.0).min_w(0.0).gap(2.0)
+            .child(row().gap(6.0).align_center()
+                .child(div().size(6.0, 6.0).radius(999.0).no_shrink().bg(srv_dot))
+                .child(text_raw(srv.server.name.clone(), bold(13.0, TEXT).lines(1)))
+                .child(text(kind, font(11.0, TEXT_TERTIARY))));
+        if let Some(note) = state_note {
+            info = info.child(text_raw(note, font(11.5, TEXT_TERTIARY).lines(1)));
+        }
+        let mut line = row().w_full().gap(8.0).align_center().child(info);
+        if srv.built_in {
+            line = line.child(text("Default", font(11.5, TEXT_TERTIARY)));
+        } else {
+            let rm = id_at("mono-rm", i);
+            if ui.clicked(rm) {
+                shell.backend.monochrome_remove_server(srv.server.url.clone());
+            }
+            line = line.child(action_pill(ui, rm, "Remove", false, false));
+        }
+        details = details.child(line);
+    }
+    let add = id("mono-add");
+    let test = id("mono-test");
+    let check = id("mono-check");
+    let (field, _, submitted) = text_field(ui, id("mono-link"), &mut shell.modules.mono_link, TextFieldOpts { placeholder: "Add a Monochrome server or site URL", max_len: 300, icon: Some("link"), ..TextFieldOpts::default() });
+    let ready = !shell.modules.mono_link.trim().is_empty() && !shell.modules.mono_busy;
+    if (ui.clicked(add) || submitted) && ready {
+        shell.modules.mono_busy = true;
+        shell.backend.monochrome_add_server(shell.modules.mono_link.trim().to_string());
+        shell.modules.mono_link.clear();
+    }
+    if ui.clicked(test) && !shell.modules.mono_busy {
+        shell.modules.mono_busy = true;
+        shell.backend.monochrome_test();
+    }
+    if ui.clicked(check) && !shell.modules.mono_busy {
+        shell.modules.mono_busy = true;
+        shell.backend.monochrome_check();
+    }
+    let (session_dot, session_label) = if has_session {
+        (active_green, "Session active")
+    } else {
+        (warn_amber, "Check needed")
+    };
+    details = details
+        .child(row().gap(8.0).align_center()
+            .child(div().grow(1.0).min_w(0.0).child(field))
+            .child(action_pill(ui, add, if shell.modules.mono_busy { "Adding..." } else { "Add" }, false, ready)))
+        .child(row().gap(8.0).align_center().wrap()
+            .child(action_pill(ui, test, if shell.modules.mono_busy { "Testing..." } else { "Test servers" }, false, !shell.modules.mono_busy))
+            .child(action_pill(ui, check, "Quick check", false, !shell.modules.mono_busy))
+            .child(row().gap(5.0).align_center()
+                .child(div().size(6.0, 6.0).radius(999.0).no_shrink().bg(session_dot))
+                .child(text(session_label, font(11.5, TEXT_TERTIARY)))));
+    group = group.child(details);
+    group
 }

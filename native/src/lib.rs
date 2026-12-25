@@ -30,7 +30,12 @@ mod tray;
 mod tray;
 mod ui;
 mod video;
+mod webcheck;
 mod widgets;
+
+pub fn run_monochrome_check(output_path: &std::path::Path) -> i32 {
+    webcheck::run_helper(output_path)
+}
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -53,7 +53,11 @@ pub(crate) struct Downloads {
 }
 
 pub(crate) fn supported(song: &SongItem) -> bool {
-    song.source.is_none() && video_id(&song.id)
+    (song.source.is_none() && video_id(&song.id)) || (song.source.as_deref() == Some("monochrome") && safe_download_id(&song.id))
+}
+
+fn safe_download_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
 }
 
 pub(crate) fn original_song(mut song: SongItem) -> SongItem {
@@ -61,6 +65,10 @@ pub(crate) fn original_song(mut song: SongItem) -> SongItem {
         song.source = None;
     }
     song
+}
+
+fn dir_name(id: &str) -> String {
+    id.replace(':', "~")
 }
 
 fn video_id(id: &str) -> bool {
@@ -92,7 +100,7 @@ impl Downloads {
                 }
                 continue;
             }
-            if !video_id(&name) {
+            if !video_id(&name) && !name.starts_with("mono~") {
                 continue;
             }
             let path = dir.path();
@@ -101,7 +109,7 @@ impl Downloads {
             let Ok(song) = serde_json::from_value::<SongItem>(meta["song"].clone()) else { continue };
             let Ok(file) = fs::metadata(path.join("audio")) else { continue };
             let bytes = file.len();
-            if song.id == name && file.is_file() && bytes > 0 && meta["bytes"].as_u64() == Some(bytes) {
+            if dir_name(&song.id) == name && file.is_file() && bytes > 0 && meta["bytes"].as_u64() == Some(bytes) {
                 let has_lyrics = read_lyrics(&path).is_some();
                 let cover_file = saved_cover(path.join("cover.jpg"));
                 entries.insert(song.id.clone(), Entry { row: Download { song, status: Status::Ready { bytes }, has_lyrics, cover_file }, generation: 0, cancel: None });
@@ -221,7 +229,7 @@ impl Downloads {
     pub fn save_track_cover(&self, song: &SongItem, bytes: &[u8]) -> io::Result<()> {
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.get_mut(&song.id).filter(|e| matches!(e.row.status, Status::Ready { .. })) {
-            let path = self.root.join(&song.id).join("cover.jpg");
+            let path = self.root.join(dir_name(&song.id)).join("cover.jpg");
             self.write_index(&path, bytes)?;
             entry.row.cover_file = saved_cover(path);
         }
@@ -259,7 +267,7 @@ impl Downloads {
         if !entries.get(&song.id)?.row.has_lyrics {
             return None;
         }
-        read_lyrics(&self.root.join(&song.id))
+        read_lyrics(&self.root.join(dir_name(&song.id)))
     }
 
     pub fn save_lyrics(&self, song: &SongItem, lyrics: &Lyrics, only_missing: bool) -> io::Result<bool> {
@@ -268,7 +276,7 @@ impl Downloads {
         }
         let mut entries = self.entries.lock().unwrap();
         let Some(entry) = entries.get_mut(&song.id).filter(|e| matches!(e.row.status, Status::Ready { .. }) && (!only_missing || !e.row.has_lyrics)) else { return Ok(false) };
-        self.write_index(&self.root.join(&song.id).join("lyrics.json"), &serde_json::to_vec(lyrics)?)?;
+        self.write_index(&self.root.join(dir_name(&song.id)).join("lyrics.json"), &serde_json::to_vec(lyrics)?)?;
         entry.row.has_lyrics = true;
         Ok(true)
     }
@@ -299,7 +307,7 @@ impl Downloads {
         }
         let trash = if matches!(entry.row.status, Status::Ready { .. }) {
             let trash = self.pending_path(self.serial.fetch_add(1, Ordering::Relaxed));
-            match fs::rename(self.root.join(id), &trash) {
+            match fs::rename(self.root.join(dir_name(id)), &trash) {
                 Ok(()) => Some(trash),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
@@ -356,7 +364,7 @@ impl Downloads {
         let has_lyrics = read_lyrics(&pending.0).is_some();
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.get_mut(&song.id).filter(|e| e.generation == generation) {
-            let destination = self.root.join(&song.id);
+            let destination = self.root.join(dir_name(&song.id));
             let stale = self.pending_path(self.serial.fetch_add(1, Ordering::Relaxed));
             let replaced = match fs::rename(&destination, &stale) {
                 Ok(()) => true,
@@ -387,7 +395,7 @@ impl Downloads {
         }
         let entries = self.entries.lock().unwrap();
         let Status::Ready { bytes } = entries.get(&song.id)?.row.status else { return None };
-        let path = self.root.join(&song.id);
+        let path = self.root.join(dir_name(&song.id));
         let buffer = StreamBuffer::from_file(path.join("audio"))?;
         if buffer.len() != bytes {
             return None;

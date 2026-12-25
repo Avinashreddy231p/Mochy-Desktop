@@ -59,6 +59,11 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 # file dialog for choosing a playlist cover picture, and xdg-portal avoids pulling gtk or wayland on linux
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 
+# native OS webview used in a short-lived helper process for Monochrome's Turnstile quick check (mirrors Android WebCheckRunner)
+# default-features off avoids pulling webkit2gtk/gtk on linux while keeping native WebView2 (Windows) and WKWebView (macOS)
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+wry = { version = "0.56.1", default-features = false }
+
 # on a phone the window is android's NativeActivity, which winit starts the app inside
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }

@@ -6,6 +6,7 @@ use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
 use mochy_core::modules::{self, Module};
+use mochy_core::monochrome::{self, MonochromeClient};
 use mochy_core::profiles::{self, Check, Registry};
 use mochy_core::updater::{self, Prepared, Release};
 use mochy_core::link::{DeviceView, LinkHub, LinkStateView, PairingView, PlayerMirror};
@@ -41,6 +42,9 @@ const MAX_REFRESHES: usize = 3;
 const LINK_CHUNK: u64 = 4 << 20;
 const LINK_TRIES: usize = 6;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(25);
+const MONOCHROME_TIMEOUT: Duration = Duration::from_secs(12);
+const MONOCHROME_STREAM_ATTEMPTS: usize = 4;
+const MONOCHROME_DOWNLOAD_ATTEMPTS: usize = 8;
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 // pixels ready for the gpu, premultiplied rgba plus colour stats worked out off the main thread
@@ -144,6 +148,7 @@ pub enum Reply {
     Profiles(ProfileNews),
     Modules(Vec<Module>),
     ModuleCatalog(Result<Vec<modules::CatalogEntry>, String>),
+    MonochromeStatus(monochrome::StatusSnapshot),
     McpStatus(mochy_core::mcp::McpStatus),
     ArtistClip { id: String, clip: Option<PathBuf> },
     SongAbout { song_id: String, about: mochy_core::song_about::SongAbout },
@@ -359,6 +364,14 @@ enum Request {
     ModulePickFile,
     ModuleSave(Module),
     ModuleRemove(String),
+    MonochromeStatus,
+    MonochromeSetEnabled(bool),
+    MonochromeAddServer(String),
+    MonochromeRemoveServer(String),
+    MonochromeSetStreamQuality(monochrome::Quality),
+    MonochromeSetDownloadQuality(monochrome::Quality),
+    MonochromeTest,
+    MonochromeCheck,
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
     VideoStream { song: SongItem, high_quality: bool },
@@ -447,6 +460,8 @@ impl Backend {
                     let genre_cache = Arc::new(ArtistGenreCache::open(library.data_dir().join(GENRE_CACHE_FILE)));
                     let year_cache = Arc::new(TrackYearCache::open(library.data_dir().join(YEAR_CACHE_FILE)));
                     let mods = Arc::new(tokio::sync::RwLock::new(modules::load(&library.data_dir())));
+                    let mono_ua = format!("Mochy/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+                    let monochrome = Arc::new(MonochromeClient::open(&library.data_dir(), mono_ua));
                     let link = LinkHub::new(library.clone(), local.clone());
                     // caps concurrent cover decodes so startup shelves never pile up dozens of decoded bitmaps in ram
                     let image_gate = Arc::new(tokio::sync::Semaphore::new(4));
@@ -595,6 +610,7 @@ impl Backend {
                         let cover_gate = cover_gate.clone();
                         let requests = req_loop.clone();
                         let mods = mods.clone();
+                        let monochrome = monochrome.clone();
                         let recommender = recommender.clone();
                         let genre_cache = genre_cache.clone();
                         let year_cache = year_cache.clone();
@@ -750,17 +766,73 @@ impl Backend {
                                     if fresh {
                                         innertube.invalidate_stream(&song_id).await;
                                     }
-                                    // a module that plays songs gets the first go, and youtube plays what none of them have
+                                    // monochrome (lossless flac) is primary: try up to 4 attempts with feedback before falling back
                                     let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
                                     let mut result = linked_or_local(&link, &local, &song).await;
-                                    if song.source.is_none() {
-                                        for module in &sources {
-                                            if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
-                                                if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
-                                                    let _ = outgoing.send(Reply::Toast(format!("Playing from {}.", found.module)));
+                                    if song.source.as_deref() == Some("monochrome") && result.is_none() {
+                                        let mono_id = song.id.strip_prefix("mono:").unwrap_or(&song.id).to_string();
+                                        let artist = song.artist_names();
+                                        let album = song.album.as_ref().map(|a| a.name.clone());
+                                        let duration_ms = song.duration.map(|s| s * 1000);
+                                        let quality = monochrome.stream_quality();
+                                        match resolve_monochrome_exact_with_retries(
+                                            &innertube.http,
+                                            &monochrome,
+                                            &mono_id,
+                                            &song.title,
+                                            &artist,
+                                            album,
+                                            duration_ms,
+                                            quality,
+                                            MONOCHROME_STREAM_ATTEMPTS,
+                                            &outgoing,
+                                            "Streaming",
+                                        )
+                                        .await
+                                        {
+                                            Ok(resolved) => {
+                                                let _ = outgoing.send(Reply::Toast(format!("Playing from {} ({}).", resolved.source_label, resolved.quality_label)));
+                                                result = Some(Ok(start_monochrome_stream(&innertube, &song_id, resolved)));
+                                            }
+                                            Err(err) => {
+                                                result = Some(Err(format!("Monochrome couldn't play this song: {err}")));
+                                            }
+                                        }
+                                    } else if song.source.is_none() && result.is_none() {
+                                        if monochrome.enabled() {
+                                            let quality = monochrome.stream_quality();
+                                            match resolve_monochrome_with_retries(
+                                                &innertube.http,
+                                                &monochrome,
+                                                &monochrome_query(&song),
+                                                quality,
+                                                MONOCHROME_STREAM_ATTEMPTS,
+                                                &outgoing,
+                                                "Streaming",
+                                            )
+                                            .await
+                                            {
+                                                Ok(resolved) => {
+                                                    let show_toast = library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true);
+                                                    if show_toast {
+                                                        let _ = outgoing.send(Reply::Toast(format!("Playing from {} ({}).", resolved.source_label, resolved.quality_label)));
+                                                    }
+                                                    result = Some(Ok(start_monochrome_stream(&innertube, &song_id, resolved)));
                                                 }
-                                                result = Some(Ok(start_module_stream(&innertube, &song_id, found)));
-                                                break;
+                                                Err(err) => {
+                                                    crate::diag::log(&format!("monochrome stream failed for {song_id}: {err}"));
+                                                }
+                                            }
+                                        }
+                                        if result.is_none() {
+                                            for module in &sources {
+                                                if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
+                                                    if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
+                                                        let _ = outgoing.send(Reply::Toast(format!("Playing from {}.", found.module)));
+                                                    }
+                                                    result = Some(Ok(start_module_stream(&innertube, &song_id, found)));
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
@@ -780,7 +852,7 @@ impl Backend {
                                                 let _permit = download_gate.acquire().await.map_err(|e| e.to_string())?;
                                                 let lyrics = usual_lyrics(&song, &innertube, &lyrics, &library, &mods, false);
                                                 let cover = download_song_cover(&innertube, &song, &cover_gate);
-                                                save_download(&innertube, &downloads, &song, generation, high_quality, &wake, lyrics, cover).await
+                                                save_download(&innertube, &downloads, &monochrome, &mods, &outgoing, &song, generation, high_quality, &wake, lyrics, cover).await
                                             } => Some(result),
                                         };
                                         if let Some(Err(error)) = done {
@@ -1402,14 +1474,66 @@ impl Backend {
                                                 did_you_mean: s.did_you_mean,
                                                 continuation: None,
                                             }
-                                        }),
+                                        }).map_err(|_| "Couldn't search right now. Check your connection and try again.".to_string()),
+                                        Some("monochrome") => {
+                                            if !monochrome.enabled() {
+                                                Err("Monochrome is turned off. Enable it in Settings → Modules.".to_string())
+                                            } else {
+                                                let rows = match monochrome.search_catalog(&innertube.http, &query).await {
+                                                    Ok(r) => Ok(r),
+                                                    Err(monochrome::ResolveError::NoSession) => {
+                                                        if ensure_monochrome_session(&innertube.http, &monochrome, false).await.is_ok() {
+                                                            monochrome.search_catalog(&innertube.http, &query).await
+                                                        } else {
+                                                            Err(monochrome::ResolveError::NoSession)
+                                                        }
+                                                    }
+                                                    Err(e) => Err(e),
+                                                };
+                                                rows.map(|tracks| {
+                                                    let items = tracks
+                                                        .into_iter()
+                                                        .map(|t| {
+                                                            let artists = if t.artist.is_empty() {
+                                                                Vec::new()
+                                                            } else {
+                                                                t.artist
+                                                                    .split(',')
+                                                                    .map(|name| mochy_core::youtube::models::ArtistRef {
+                                                                        name: name.trim().to_string(),
+                                                                        id: None,
+                                                                    })
+                                                                    .filter(|a| !a.name.is_empty())
+                                                                    .collect()
+                                                            };
+                                                            YTItem::Song(SongItem {
+                                                                id: format!("mono:{}", t.id),
+                                                                title: t.title,
+                                                                artists,
+                                                                album: t.album.map(|name| mochy_core::youtube::models::AlbumRef { name, id: String::new() }),
+                                                                duration: t.duration_ms.map(|ms| ms / 1000),
+                                                                thumbnail: t.artwork.unwrap_or_default(),
+                                                                explicit: false,
+                                                                music_video_type: Some("MUSIC_VIDEO_TYPE_ATV".into()),
+                                                                source: Some("monochrome".into()),
+                                                            })
+                                                        })
+                                                        .collect();
+                                                    SearchOutcome {
+                                                        items,
+                                                        ..SearchOutcome::default()
+                                                    }
+                                                })
+                                                .map_err(|e| format!("Monochrome search failed: {e}"))
+                                            }
+                                        }
                                         Some(f) => innertube.search(&query, f).await.map(|r| SearchOutcome {
                                             items: strip_explicit(r.items, hide_explicit),
                                             continuation: r.continuation,
                                             ..SearchOutcome::default()
-                                        }),
+                                        }).map_err(|_| "Couldn't search right now. Check your connection and try again.".to_string()),
                                     };
-                                    Some(Reply::Search { query, filter, result: result.map_err(|_| "Couldn't search right now. Check your connection and try again.".to_string()) })
+                                    Some(Reply::Search { query, filter, result })
                                 }
                                 Request::SearchMore { query, filter, token, hide_explicit } => {
                                     let result = innertube
@@ -1557,6 +1681,49 @@ impl Backend {
                                     }
                                     *list = next;
                                     Some(Reply::Modules(list.clone()))
+                                }
+                                Request::MonochromeStatus => Some(Reply::MonochromeStatus(monochrome.status())),
+                                Request::MonochromeSetEnabled(enabled) => {
+                                    monochrome.set_enabled(enabled)?;
+                                    Some(Reply::MonochromeStatus(monochrome.status()))
+                                }
+                                Request::MonochromeAddServer(link) => {
+                                    match monochrome.add_server(&innertube.http, &link).await {
+                                        Ok(server) => {
+                                            let _ = outgoing.send(Reply::Toast(format!("Added Monochrome server {}.", server.name)));
+                                        }
+                                        Err(problem) => {
+                                            let _ = outgoing.send(Reply::Toast(problem.message().to_string()));
+                                        }
+                                    }
+                                    Some(Reply::MonochromeStatus(monochrome.status()))
+                                }
+                                Request::MonochromeRemoveServer(url) => {
+                                    monochrome.remove_server(&url)?;
+                                    Some(Reply::MonochromeStatus(monochrome.status()))
+                                }
+                                Request::MonochromeSetStreamQuality(quality) => {
+                                    monochrome.set_stream_quality(quality)?;
+                                    Some(Reply::MonochromeStatus(monochrome.status()))
+                                }
+                                Request::MonochromeSetDownloadQuality(quality) => {
+                                    monochrome.set_download_quality(quality)?;
+                                    Some(Reply::MonochromeStatus(monochrome.status()))
+                                }
+                                Request::MonochromeTest => {
+                                    let snapshot = monochrome.test_reachability(&innertube.http).await;
+                                    Some(Reply::MonochromeStatus(snapshot))
+                                }
+                                Request::MonochromeCheck => {
+                                    match ensure_monochrome_session(&innertube.http, &monochrome, true).await {
+                                        Ok(()) => {
+                                            let _ = outgoing.send(Reply::Toast("Monochrome quick check passed.".into()));
+                                        }
+                                        Err(msg) => {
+                                            let _ = outgoing.send(Reply::Toast(msg));
+                                        }
+                                    }
+                                    Some(Reply::MonochromeStatus(monochrome.status()))
                                 }
                                 Request::Profile(edit) => {
                                     let news = tokio::task::spawn_blocking(move || match edit {
@@ -1727,6 +1894,38 @@ impl Backend {
 
     pub fn module_remove(&self, id: String) {
         let _ = self.requests.send(Request::ModuleRemove(id));
+    }
+
+    pub(crate) fn monochrome_status(&self) {
+        let _ = self.requests.send(Request::MonochromeStatus);
+    }
+
+    pub(crate) fn monochrome_set_enabled(&self, enabled: bool) {
+        let _ = self.requests.send(Request::MonochromeSetEnabled(enabled));
+    }
+
+    pub(crate) fn monochrome_add_server(&self, link: String) {
+        let _ = self.requests.send(Request::MonochromeAddServer(link));
+    }
+
+    pub(crate) fn monochrome_remove_server(&self, url: String) {
+        let _ = self.requests.send(Request::MonochromeRemoveServer(url));
+    }
+
+    pub(crate) fn monochrome_set_stream_quality(&self, quality: monochrome::Quality) {
+        let _ = self.requests.send(Request::MonochromeSetStreamQuality(quality));
+    }
+
+    pub(crate) fn monochrome_set_download_quality(&self, quality: monochrome::Quality) {
+        let _ = self.requests.send(Request::MonochromeSetDownloadQuality(quality));
+    }
+
+    pub(crate) fn monochrome_test(&self) {
+        let _ = self.requests.send(Request::MonochromeTest);
+    }
+
+    pub(crate) fn monochrome_check(&self) {
+        let _ = self.requests.send(Request::MonochromeCheck);
     }
 
     pub fn more(&self, seed: &str, continuation: Option<String>) {
@@ -2554,27 +2753,356 @@ async fn start_stream(innertube: &Arc<InnerTube>, song_id: &str, high_quality: b
     Ok(Playable { buffer, duration, loudness_db, meta })
 }
 
+fn monochrome_query(song: &SongItem) -> monochrome::TrackQuery {
+    monochrome::TrackQuery {
+        title: song.title.clone(),
+        artists: song.artists.iter().map(|a| a.name.clone()).collect(),
+        album: song.album.as_ref().map(|a| a.name.clone()),
+        duration_ms: song.duration.map(|s| s * 1000),
+        isrc: None,
+    }
+}
+
+async fn ensure_monochrome_session(http: &reqwest::Client, monochrome: &MonochromeClient, force: bool) -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+    const REST_SECS: &[u64] = &[0, 60, 5 * 60, 15 * 60];
+    static BACKOFF: OnceLock<Mutex<(usize, Option<std::time::Instant>)>> = OnceLock::new();
+
+    if !force && !monochrome.needs_session_refresh() {
+        return Ok(());
+    }
+    if !force {
+        let (fails, last) = *BACKOFF.get_or_init(|| Mutex::new((0, None))).lock().unwrap();
+        let rest = REST_SECS[fails.min(REST_SECS.len() - 1)];
+        if let Some(at) = last {
+            if at.elapsed() < Duration::from_secs(rest) {
+                return Err("Monochrome quick check is resting after a recent failure.".into());
+            }
+        }
+    }
+    let Some(token) = crate::webcheck::acquire_turnstile_token().await else {
+        if let Ok(mut guard) = BACKOFF.get_or_init(|| Mutex::new((0, None))).lock() {
+            guard.0 = (guard.0 + 1).min(REST_SECS.len() - 1);
+            guard.1 = Some(std::time::Instant::now());
+        }
+        return Err("Monochrome quick check wasn't completed.".into());
+    };
+    match monochrome.exchange_turnstile_token(http, &token).await {
+        Ok(_) => {
+            if let Ok(mut guard) = BACKOFF.get_or_init(|| Mutex::new((0, None))).lock() {
+                guard.0 = 0;
+                guard.1 = None;
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if let Ok(mut guard) = BACKOFF.get_or_init(|| Mutex::new((0, None))).lock() {
+                guard.0 = (guard.0 + 1).min(REST_SECS.len() - 1);
+                guard.1 = Some(std::time::Instant::now());
+            }
+            Err(err)
+        }
+    }
+}
+
+async fn resolve_monochrome(http: &reqwest::Client, monochrome: &MonochromeClient, query: &monochrome::TrackQuery, quality: monochrome::Quality) -> Result<monochrome::ResolvedStream, monochrome::ResolveError> {
+    match tokio::time::timeout(MONOCHROME_TIMEOUT, monochrome.resolve_with_quality(http, query, quality)).await {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(monochrome::ResolveError::NoSession)) => {
+            if ensure_monochrome_session(http, monochrome, false).await.is_ok() {
+                match tokio::time::timeout(MONOCHROME_TIMEOUT, monochrome.resolve_with_quality(http, query, quality)).await {
+                    Ok(res) => res,
+                    Err(_) => Err(monochrome::ResolveError::Unavailable("Monochrome timed out".into())),
+                }
+            } else {
+                Err(monochrome::ResolveError::NoSession)
+            }
+        }
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(monochrome::ResolveError::Unavailable("Monochrome timed out".into())),
+    }
+}
+
+async fn resolve_monochrome_exact(http: &reqwest::Client, monochrome: &MonochromeClient, id: &str, title: &str, artist: &str, album: Option<String>, duration_ms: Option<i64>, quality: monochrome::Quality) -> Result<monochrome::ResolvedStream, monochrome::ResolveError> {
+    match tokio::time::timeout(MONOCHROME_TIMEOUT, monochrome.open_track_by_id(http, id, title, artist, album.clone(), duration_ms, quality)).await {
+        Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(monochrome::ResolveError::NoSession)) => {
+            if ensure_monochrome_session(http, monochrome, false).await.is_ok() {
+                match tokio::time::timeout(MONOCHROME_TIMEOUT, monochrome.open_track_by_id(http, id, title, artist, album, duration_ms, quality)).await {
+                    Ok(res) => res,
+                    Err(_) => Err(monochrome::ResolveError::Unavailable("Monochrome timed out".into())),
+                }
+            } else {
+                Err(monochrome::ResolveError::NoSession)
+            }
+        }
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(monochrome::ResolveError::Unavailable("Monochrome timed out".into())),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn save_download(innertube: &InnerTube, downloads: &Downloads, song: &SongItem, generation: u64, high_quality: bool, wake: &Wake, lyrics: impl std::future::Future<Output = Option<Lyrics>>, cover: impl std::future::Future<Output = Option<Vec<u8>>>) -> Result<(), String> {
+async fn resolve_monochrome_with_retries(
+    http: &reqwest::Client,
+    monochrome: &MonochromeClient,
+    query: &monochrome::TrackQuery,
+    quality: monochrome::Quality,
+    max_attempts: usize,
+    outgoing: &mpsc::Sender<Reply>,
+    context_label: &str,
+) -> Result<monochrome::ResolvedStream, monochrome::ResolveError> {
+    let mut last_err = monochrome::ResolveError::Unavailable("Monochrome failed".into());
+    for attempt in 1..=max_attempts {
+        match resolve_monochrome(http, monochrome, query, quality).await {
+            Ok(resolved) => {
+                if attempt > 1 {
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome succeeded on attempt {attempt}/{max_attempts}.")));
+                }
+                return Ok(resolved);
+            }
+            Err(err) => {
+                let terminal = matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::RateLimited(_) | monochrome::ResolveError::Disabled);
+                last_err = err.clone();
+                if terminal {
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: {err} — falling back.")));
+                    return Err(last_err);
+                }
+                if attempt < max_attempts {
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome attempt {attempt}/{max_attempts} failed ({err}) — retrying…")));
+                    tokio::time::sleep(Duration::from_millis((350 * attempt as u64).min(2500))).await;
+                } else {
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome failed {max_attempts} times ({err}) — falling back to YouTube Music.")));
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_monochrome_exact_with_retries(
+    http: &reqwest::Client,
+    monochrome: &MonochromeClient,
+    id: &str,
+    title: &str,
+    artist: &str,
+    album: Option<String>,
+    duration_ms: Option<i64>,
+    quality: monochrome::Quality,
+    max_attempts: usize,
+    outgoing: &mpsc::Sender<Reply>,
+    context_label: &str,
+) -> Result<monochrome::ResolvedStream, monochrome::ResolveError> {
+    let mut last_err = monochrome::ResolveError::Unavailable("Monochrome failed".into());
+    for attempt in 1..=max_attempts {
+        match resolve_monochrome_exact(http, monochrome, id, title, artist, album.clone(), duration_ms, quality).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(err) => {
+                let terminal = matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::RateLimited(_) | monochrome::ResolveError::Disabled);
+                last_err = err.clone();
+                if terminal {
+                    return Err(last_err);
+                }
+                if attempt < max_attempts {
+                    let _ = outgoing.send(Reply::Toast(format!("{context_label}: Monochrome attempt {attempt}/{max_attempts} failed ({err}) — retrying…")));
+                    tokio::time::sleep(Duration::from_millis((350 * attempt as u64).min(2500))).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn monochrome_stream_info(resolved: &monochrome::ResolvedStream) -> StreamInfo {
+    StreamInfo {
+        url: resolved.url.clone(),
+        proxy_url: String::new(),
+        headers: resolved.headers.clone(),
+        codec: resolved.codec.clone(),
+        sample_rate: Some(resolved.sample_rate_hz as i64),
+        bitrate: None,
+        loudness_db: None,
+        expires_at_unix: 0,
+        is_hls: false,
+        approx_duration: resolved.matched.duration_ms.map(|ms| ms as f64 / 1000.0),
+        format_label: resolved.quality_label.clone(),
+        content_length: None,
+        mime_type: Some(resolved.mime.clone()),
+        patched_init: None,
+    }
+}
+
+fn monochrome_meta(song_id: &str, resolved: &monochrome::ResolvedStream) -> StreamMeta {
+    StreamMeta {
+        provider: resolved.source_label.clone(),
+        codec: resolved.codec.clone(),
+        mime: Some(resolved.mime.clone()),
+        sample_rate: Some(resolved.sample_rate_hz as i64),
+        bitrate: None,
+        loudness_db: None,
+        file_size: None,
+        media_id: song_id.to_string(),
+        device: None,
+    }
+}
+
+fn start_monochrome_stream(innertube: &Arc<InnerTube>, song_id: &str, resolved: monochrome::ResolvedStream) -> Playable {
+    let info = monochrome_stream_info(&resolved);
+    let duration = info.approx_duration;
+    let meta = monochrome_meta(song_id, &resolved);
+    let buffer = StreamBuffer::new();
+    tokio::spawn(download(innertube.clone(), song_id.to_string(), false, info, buffer.clone()));
+    Playable { buffer, duration, loudness_db: None, meta }
+}
+
+fn module_stream_info(found: &modules::Found) -> StreamInfo {
+    let codec = if found.format.is_empty() { "Stream".into() } else { found.format.to_uppercase() };
+    StreamInfo {
+        url: found.url.clone(),
+        proxy_url: String::new(),
+        headers: Default::default(),
+        codec,
+        sample_rate: None,
+        bitrate: None,
+        loudness_db: None,
+        expires_at_unix: 0,
+        is_hls: false,
+        approx_duration: None,
+        format_label: String::new(),
+        content_length: None,
+        mime_type: None,
+        patched_init: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome: &MonochromeClient, mods: &tokio::sync::RwLock<Vec<Module>>, outgoing: &mpsc::Sender<Reply>, song: &SongItem, generation: u64, high_quality: bool, wake: &Wake, lyrics: impl std::future::Future<Output = Option<Lyrics>>, cover: impl std::future::Future<Output = Option<Vec<u8>>>) -> Result<(), String> {
     let save_error = |_| "Couldn't save the downloaded audio.".to_string();
     let pending = downloads.pending(generation).map_err(save_error)?;
     let report = |bytes, total| {
         downloads.progress(&song.id, generation, bytes, total);
         wake();
     };
+    let transfer_candidate = |info: StreamInfo, meta: StreamMeta, duration: Option<f64>| {
+        let pending_audio = pending.audio();
+        async move {
+            let _ = std::fs::remove_file(&pending_audio);
+            let mut file = FileTarget::new(std::fs::File::create(&pending_audio).map_err(save_error)?, &report);
+            transfer_audio(innertube, &song.id, high_quality, info, &mut Transfer::File(&mut file)).await?;
+            file.file.sync_all().map_err(save_error)?;
+            let bytes = file.bytes;
+            drop(file);
+            crate::audio::verify_download(pending_audio)?;
+            downloads.progress(&song.id, generation, bytes, Some(bytes));
+            wake();
+            Ok::<_, String>((meta, duration, bytes))
+        }
+    };
     let audio = async {
+        // monochrome (lossless flac) is primary for downloads: try up to 8 failed attempts with feedback before falling back
+        let dl_quality = monochrome.download_quality();
+        if song.source.as_deref() == Some("monochrome") {
+            let mono_id = song.id.strip_prefix("mono:").unwrap_or(&song.id);
+            let artist = song.artist_names();
+            let album = song.album.as_ref().map(|a| a.name.clone());
+            let duration_ms = song.duration.map(|s| s * 1000);
+            for attempt in 1..=MONOCHROME_DOWNLOAD_ATTEMPTS {
+                match resolve_monochrome_exact(&innertube.http, monochrome, mono_id, &song.title, &artist, album.clone(), duration_ms, dl_quality).await {
+                    Ok(resolved) => {
+                        let info = monochrome_stream_info(&resolved);
+                        let duration = info.approx_duration.or_else(|| song.duration.map(|s| s as f64));
+                        let meta = monochrome_meta(&song.id, &resolved);
+                        match transfer_candidate(info, meta, duration).await {
+                            Ok(done) => {
+                                let _ = outgoing.send(Reply::Toast(format!("Downloaded {} from Monochrome: {}", resolved.quality_label, song.title)));
+                                return Ok(done);
+                            }
+                            Err(err) => {
+                                if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
+                                    let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…")));
+                                    tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
+                                } else {
+                                    return Err(format!("Monochrome download failed after {MONOCHROME_DOWNLOAD_ATTEMPTS} attempts: {err}"));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::Disabled) {
+                            return Err(format!("Monochrome download failed: {err}"));
+                        }
+                        if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
+                            let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…")));
+                            tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
+                        } else {
+                            return Err(format!("Monochrome download failed after {MONOCHROME_DOWNLOAD_ATTEMPTS} attempts: {err}"));
+                        }
+                    }
+                }
+            }
+            return Err("Monochrome download failed.".into());
+        }
+        if song.source.is_none() && monochrome.enabled() {
+            for attempt in 1..=MONOCHROME_DOWNLOAD_ATTEMPTS {
+                match resolve_monochrome(&innertube.http, monochrome, &monochrome_query(song), dl_quality).await {
+                    Ok(resolved) => {
+                        let info = monochrome_stream_info(&resolved);
+                        let duration = info.approx_duration.or_else(|| song.duration.map(|s| s as f64));
+                        let meta = monochrome_meta(&song.id, &resolved);
+                        match transfer_candidate(info, meta, duration).await {
+                            Ok(done) => {
+                                let _ = outgoing.send(Reply::Toast(format!("Downloaded {} from Monochrome: {}", resolved.quality_label, song.title)));
+                                return Ok(done);
+                            }
+                            Err(err) => {
+                                crate::diag::log(&format!("monochrome download transfer attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed for {}: {err}", song.id));
+                                if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
+                                    let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed — retrying…")));
+                                    tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
+                                } else {
+                                    let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome failed {MONOCHROME_DOWNLOAD_ATTEMPTS} times — falling back to YouTube Music.")));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        crate::diag::log(&format!("monochrome download resolve attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed for {}: {err}", song.id));
+                        if matches!(err, monochrome::ResolveError::NotFound(_) | monochrome::ResolveError::RateLimited(_) | monochrome::ResolveError::Disabled) {
+                            let _ = outgoing.send(Reply::Toast(format!("Download: {err} — falling back to YouTube Music.")));
+                            break;
+                        }
+                        if attempt < MONOCHROME_DOWNLOAD_ATTEMPTS {
+                            let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome attempt {attempt}/{MONOCHROME_DOWNLOAD_ATTEMPTS} failed ({err}) — retrying…")));
+                            tokio::time::sleep(Duration::from_millis((400 * attempt as u64).min(2500))).await;
+                        } else {
+                            let _ = outgoing.send(Reply::Toast(format!("Download: Monochrome failed {MONOCHROME_DOWNLOAD_ATTEMPTS} times ({err}) — falling back to YouTube Music.")));
+                        }
+                    }
+                }
+            }
+        }
+        if song.source.is_none() {
+            let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
+            for module in &sources {
+                if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(song)).await {
+                    let info = module_stream_info(&found);
+                    let meta = StreamMeta {
+                        provider: found.module.clone(),
+                        codec: info.codec.clone(),
+                        media_id: song.id.clone(),
+                        ..StreamMeta::default()
+                    };
+                    if let Ok(done) = transfer_candidate(info, meta, song.duration.map(|s| s as f64)).await {
+                        return Ok(done);
+                    }
+                    crate::diag::log(&format!("module {} download failed for {}, falling back", found.module, song.id));
+                }
+            }
+        }
         let info = youtube_audio(innertube, &song.id, high_quality).await?;
         let meta = youtube_meta(&song.id, &info);
         let duration = info.approx_duration;
-        let mut file = FileTarget::new(std::fs::File::create(pending.audio()).map_err(save_error)?, &report);
-        transfer_audio(innertube, &song.id, high_quality, info, &mut Transfer::File(&mut file)).await?;
-        file.file.sync_all().map_err(save_error)?;
-        let bytes = file.bytes;
-        drop(file);
-        crate::audio::verify_download(pending.audio())?;
-        downloads.progress(&song.id, generation, bytes, Some(bytes));
-        wake();
-        Ok::<_, String>((meta, duration, bytes))
+        transfer_candidate(info, meta, duration).await
     };
     let ((meta, duration, bytes), lyrics, cover) = tokio::try_join!(audio, async { Ok(lyrics.await) }, async { Ok(cover.await) })?;
     if let Some(lyrics) = lyrics {

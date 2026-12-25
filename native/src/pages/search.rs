@@ -23,15 +23,16 @@ const SETTLE: f32 = 0.28;
 const SUGGEST_SETTLE: f32 = 0.14;
 const SECTION_PREVIEW_LIMIT: usize = 5;
 
-pub const FILTERS: [(&str, Option<&str>); 6] = [
+pub const FILTERS: [(&str, Option<&str>); 7] = [
     ("All", None),
     ("Songs", Some("songs")),
     ("Videos", Some("videos")),
     ("Albums", Some("albums")),
     ("Artists", Some("artists")),
     ("Playlists", Some("playlists")),
+    ("Monochrome", Some("monochrome")),
 ];
-const FILTER_LABELS: [&str; 6] = ["All", "Songs", "Videos", "Albums", "Artists", "Playlists"];
+const FILTER_LABELS: [&str; 7] = ["All", "Songs", "Videos", "Albums", "Artists", "Playlists", "Monochrome"];
 
 // a category opened from the genre cards, shown as a page of its playlists
 pub struct Category {
@@ -363,7 +364,7 @@ impl SearchPage {
 
         for i in 0..FILTERS.len() {
             let via_chip = ui.clicked(id_at("search-chip", i));
-            let via_see_all = i > 0 && ui.clicked(id_at("search-see-all", i));
+            let via_see_all = i > 0 && i < 6 && ui.clicked(id_at("search-see-all", i));
             if (via_chip || via_see_all) && self.filter != i {
                 self.filter = i;
                 self.loading_more = false;
