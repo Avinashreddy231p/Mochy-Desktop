@@ -58,6 +58,7 @@ pub enum LibraryAction {
     Filter(usize),
     Play(Vec<SongItem>, usize),
     Shuffle(Vec<SongItem>),
+    Unlike(SongItem),
     // a right click on a song or a playlist, for its sheet
     Menu(YTItem),
     // the new playlist tile, which opens the playlist sheet
@@ -68,6 +69,7 @@ pub enum LibraryAction {
 
 // the chips along the top, the phone's library tabs
 pub const FILTERS: [&str; 6] = ["All", "Playlists", "Liked", "History", "From devices", "Downloads"];
+const SONG_SORTS: [&str; 5] = ["Default", "Title", "Artist", "Duration", "Reverse"];
 
 #[derive(Default)]
 pub struct LibraryPage {
@@ -77,6 +79,8 @@ pub struct LibraryPage {
     device_choices: Vec<Option<CoverChoice>>,
     picker: Option<String>,
     filter: usize,
+    song_sort: usize,
+    song_search: String,
     // a delete waiting for its second press
     delete_armed: Option<String>,
 }
@@ -157,7 +161,7 @@ impl LibraryPage {
             }
             // playing and the song menu are the shell's to do
             // the shell answers these itself
-            LibraryAction::Play(..) | LibraryAction::Shuffle(..) | LibraryAction::Menu(_) | LibraryAction::NewPlaylist => None,
+            LibraryAction::Play(..) | LibraryAction::Shuffle(..) | LibraryAction::Unlike(..) | LibraryAction::Menu(_) | LibraryAction::NewPlaylist => None,
         }
     }
 
@@ -183,6 +187,30 @@ impl LibraryPage {
         if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
         }
+        let sort_click_id = id("lib-songs-sort");
+        if ui.clicked(sort_click_id) {
+            self.song_sort = (self.song_sort + 1) % SONG_SORTS.len();
+        }
+        let sort_idx = self.song_sort;
+        let search_el = if self.filter == 2 || self.filter == 3 {
+            let (el, _, _) = crate::widgets::text_field(
+                ui,
+                id("lib-songs-search"),
+                &mut self.song_search,
+                crate::widgets::TextFieldOpts {
+                    placeholder: "Filter songs…",
+                    clearable: true,
+                    icon: Some("search"),
+                    height: 36.0,
+                    radius: 18.0,
+                    ..crate::widgets::TextFieldOpts::default()
+                },
+            );
+            Some(el)
+        } else {
+            None
+        };
+        let search_query = self.song_search.trim().to_ascii_lowercase();
         let this: &'a Self = self;
         let mut page = col().scroll_y(id("library")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x);
         let subtitle = match &this.snapshot {
@@ -254,31 +282,39 @@ impl LibraryPage {
                 page = page.child(tiles);
             }
             2 => {
+                let items = filter_and_sort(&snap.liked_songs, &search_query, sort_idx);
                 if !snap.liked_songs.is_empty() {
-                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-liked", snap.liked_songs.len());
-                    if play_clicked {
-                        action = LibraryAction::Play(snap.liked_songs.clone(), 0);
-                    } else if shuffle_clicked {
-                        action = LibraryAction::Shuffle(snap.liked_songs.clone());
+                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-liked", &items, sort_idx);
+                    if play_clicked && !items.is_empty() {
+                        action = LibraryAction::Play(items.clone(), 0);
+                    } else if shuffle_clicked && !items.is_empty() {
+                        action = LibraryAction::Shuffle(items.clone());
                     }
                     page = page.child(bar);
+                    if let Some(el) = search_el {
+                        page = page.child(div().w_full().margin(0.0, 0.0, 12.0, 0.0).child(el));
+                    }
                 }
-                page = page.child(song_list(ui, covers, &snap.liked_songs, 500, width, "lib-liked-row", "lib-liked-more", &mut action));
+                page = page.child(song_list_owned(ui, covers, items, 500, width, "lib-liked-row", "lib-liked-more", Some("lib-liked-rm"), &mut action));
                 if snap.liked_songs.is_empty() {
                     page = page.child(text("Songs you like show up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
             }
             3 => {
+                let items = filter_and_sort(&snap.recent_songs, &search_query, sort_idx);
                 if !snap.recent_songs.is_empty() {
-                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-history", snap.recent_songs.len());
-                    if play_clicked {
-                        action = LibraryAction::Play(snap.recent_songs.clone(), 0);
-                    } else if shuffle_clicked {
-                        action = LibraryAction::Shuffle(snap.recent_songs.clone());
+                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-history", &items, sort_idx);
+                    if play_clicked && !items.is_empty() {
+                        action = LibraryAction::Play(items.clone(), 0);
+                    } else if shuffle_clicked && !items.is_empty() {
+                        action = LibraryAction::Shuffle(items.clone());
                     }
                     page = page.child(bar);
+                    if let Some(el) = search_el {
+                        page = page.child(div().w_full().margin(0.0, 0.0, 12.0, 0.0).child(el));
+                    }
                 }
-                page = page.child(song_list(ui, covers, &snap.recent_songs, 200, width, "lib-history", "lib-history-more", &mut action));
+                page = page.child(song_list_owned(ui, covers, items, 200, width, "lib-history", "lib-history-more", None, &mut action));
                 if snap.recent_songs.is_empty() {
                     page = page.child(text("What you play shows up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
                 }
@@ -333,15 +369,55 @@ impl LibraryPage {
     }
 }
 
-fn play_actions_row<'a>(ui: &mut Ui, prefix: &str, count: usize) -> (El<'a>, bool, bool) {
+fn filter_and_sort(songs: &[SongItem], query: &str, sort_idx: usize) -> Vec<SongItem> {
+    let mut out: Vec<SongItem> = if query.is_empty() {
+        songs.to_vec()
+    } else {
+        songs
+            .iter()
+            .filter(|s| {
+                s.title.to_ascii_lowercase().contains(query)
+                    || s.artist_names().to_ascii_lowercase().contains(query)
+                    || s.album.as_ref().is_some_and(|a| a.name.to_ascii_lowercase().contains(query))
+            })
+            .cloned()
+            .collect()
+    };
+    match sort_idx {
+        1 => out.sort_by(|a, b| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase())),
+        2 => out.sort_by(|a, b| a.artist_names().to_ascii_lowercase().cmp(&b.artist_names().to_ascii_lowercase())),
+        3 => out.sort_by(|a, b| b.duration.unwrap_or(0).cmp(&a.duration.unwrap_or(0))),
+        4 => out.reverse(),
+        _ => {}
+    }
+    out
+}
+
+fn total_time_label(songs: &[SongItem]) -> String {
+    let secs: i64 = songs.iter().filter_map(|s| s.duration).filter(|&d| d > 0).sum();
+    if secs <= 0 {
+        return String::new();
+    }
+    let mins = secs / 60;
+    let hours = mins / 60;
+    if hours > 0 {
+        format!("{hours}h {}m", mins % 60)
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn play_actions_row<'a>(ui: &mut Ui, prefix: &str, songs: &[SongItem], sort_idx: usize) -> (El<'a>, bool, bool) {
     let play_id = id(&format!("{prefix}-play"));
     let shuffle_id = id(&format!("{prefix}-shuffle"));
+    let sort_id = id("lib-songs-sort");
     let play_clicked = ui.clicked(play_id);
     let shuffle_clicked = ui.clicked(shuffle_id);
     let p_glow = hover(ui, play_id);
     let p_press = bounce(ui, play_id, 1.0, 0.96);
     let s_glow = hover(ui, shuffle_id);
     let s_press = bounce(ui, shuffle_id, 1.0, 0.96);
+    let sort_glow = hover(ui, sort_id);
     let play_btn = row()
         .id(play_id)
         .h(38.0)
@@ -367,14 +443,33 @@ fn play_actions_row<'a>(ui: &mut Ui, prefix: &str, count: usize) -> (El<'a>, boo
         .scale(s_press)
         .child(icon("shuffle", 13.0, TEXT))
         .child(text("Shuffle", bold(13.0, TEXT)));
+    let sort_label = format!("{}: {}", crate::i18n::tr_str("Sort"), crate::i18n::tr_str(SONG_SORTS[sort_idx.min(SONG_SORTS.len() - 1)]));
+    let sort_btn = row()
+        .id(sort_id)
+        .h(38.0)
+        .px(14.0)
+        .radius(19.0)
+        .align_center()
+        .no_shrink()
+        .bg(SURFACE.lerp(SURFACE_HOVER, sort_glow))
+        .stroke(1.0, BORDER_SUBTLE)
+        .child(text(sort_label, bold(12.5, TEXT)));
+    let time = total_time_label(songs);
+    let summary = if time.is_empty() {
+        song_count(songs.len())
+    } else {
+        format!("{} · {time}", song_count(songs.len()))
+    };
     let bar = row()
         .w_full()
+        .wrap()
         .align_center()
         .gap(10.0)
-        .margin(18.0, 0.0, 14.0, 0.0)
+        .margin(18.0, 0.0, 12.0, 0.0)
         .child(play_btn)
         .child(shuffle_btn)
-        .child(text(song_count(count), font(12.5, TEXT_TERTIARY)));
+        .child(sort_btn)
+        .child(text(summary, font(12.5, TEXT_TERTIARY)));
     (bar, play_clicked, shuffle_clicked)
 }
 
@@ -462,6 +557,99 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, auto_show_device: 
 
 // unified 48px track table rows with optional album column on wide viewports and ••• menu
 #[allow(clippy::too_many_arguments)]
+fn song_list_owned<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    songs: Vec<SongItem>,
+    max: usize,
+    width: f32,
+    key: &'static str,
+    more_key: &'static str,
+    remove_key: Option<&'static str>,
+    action: &mut LibraryAction,
+) -> El<'a> {
+    let show_album = width >= 720.0;
+    let album_w = (width * 0.24).clamp(130.0, 220.0);
+    let mut list = col().w_full().gap(2.0);
+    for (i, song) in songs.iter().enumerate().take(max) {
+        let me = id_at(key, i);
+        let more = id_at(more_key, i);
+        let rm = remove_key.map(|rk| id_at(rk, i));
+        let rm_lit = rm.map(|rid| hover(ui, rid)).unwrap_or(0.0);
+        let lit = hover(ui, me).max(hover(ui, more)).max(rm_lit);
+        let m_lit = hover(ui, more);
+        if let Some(rid) = rm {
+            if ui.clicked(rid) {
+                *action = LibraryAction::Unlike(song.clone());
+            }
+        }
+        if ui.clicked(me) && !matches!(action, LibraryAction::Unlike(_)) {
+            *action = LibraryAction::Play(songs.clone(), i);
+        }
+        if ui.context_clicked(me) || ui.clicked(more) {
+            *action = LibraryAction::Menu(YTItem::Song(song.clone()));
+        }
+        let art = match covers.get(&song.thumbnail, 40.0, 40.0) {
+            Some(img) => crate::ui::image(img).size(40.0, 40.0).radius(8.0).no_shrink(),
+            None => div().size(40.0, 40.0).radius(8.0).bg(SURFACE).no_shrink(),
+        };
+        let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
+        let dur = song.duration.filter(|&d| d > 0).map(|d| format!("{}:{:02}", d / 60, d % 60));
+        list = list.child(
+            row()
+                .id(me)
+                .w_full()
+                .h(48.0)
+                .px(6.0)
+                .gap(10.0)
+                .radius(10.0)
+                .align_center()
+                .bg(SURFACE_HOVER.with_alpha(lit))
+                .child(row().w(26.0).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, TEXT_TERTIARY))))
+                .child(art)
+                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.clone(), font(13.5, TEXT).lines(1))).child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))))
+                .child_if(show_album, || {
+                    row()
+                        .w(album_w)
+                        .no_shrink()
+                        .min_w(0.0)
+                        .clip()
+                        .child(text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0))
+                })
+                .child(
+                    row()
+                        .w(44.0)
+                        .no_shrink()
+                        .justify_end()
+                        .child_opt(dur.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink())),
+                )
+                .child_opt(rm.map(|rid| {
+                    row()
+                        .id(rid)
+                        .size(28.0, 28.0)
+                        .radius(8.0)
+                        .center()
+                        .no_shrink()
+                        .opacity(lit)
+                        .bg(SURFACE.with_alpha(rm_lit))
+                        .child(icon("close", 13.0, if rm_lit > 0.1 { Color::hex(0xFF8282) } else { TEXT_TERTIARY }))
+                }))
+                .child(
+                    row()
+                        .id(more)
+                        .size(28.0, 28.0)
+                        .radius(8.0)
+                        .center()
+                        .no_shrink()
+                        .opacity(lit)
+                        .bg(SURFACE.with_alpha(m_lit))
+                        .child(icon("more", 14.0, TEXT_SECONDARY)),
+                ),
+        );
+    }
+    list
+}
+
 fn song_list<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,

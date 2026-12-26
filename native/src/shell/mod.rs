@@ -2125,6 +2125,10 @@ impl Shell {
                         self.set_shuffle(true);
                         self.play_list(songs, 0);
                     }
+                    LibraryAction::Unlike(song) => {
+                        self.backend.toggle_like(song);
+                        self.toast("Removed from Liked songs.".into());
+                    }
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
                     other => {
