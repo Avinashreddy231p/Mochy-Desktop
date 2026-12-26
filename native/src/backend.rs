@@ -1710,7 +1710,27 @@ impl Backend {
                                     let song_for_save = song.clone();
                                     mochy_core::song_about::load(&innertube, &song, move |about| {
                                         if about.all_done() || about.facts_done() {
-                                            let _ = dl_store.save_about(&song_for_save, &about);
+                                            if dl_store.save_about(&song_for_save, &about).is_ok() {
+                                                let audio_path = dl_store.audio_path(&song_for_save.id);
+                                                if audio_path.is_file() {
+                                                    let cover_bytes = std::fs::read(dl_store.track_dir(&song_for_save.id).join("cover.jpg")).ok();
+                                                    let lyrics_text = dl_store.lyrics(&song_for_save).map(|l| {
+                                                        l.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n")
+                                                    });
+                                                    if let Err(error) = mochy_core::song_about::embed_audio_tags(
+                                                        &audio_path,
+                                                        &song_for_save,
+                                                        Some(&about),
+                                                        lyrics_text.as_deref(),
+                                                        cover_bytes.as_deref(),
+                                                    ) {
+                                                        crate::diag::log(&format!("Skipping re-embedded tags for {}: {error}", song_for_save.id));
+                                                    } else if let Ok(stat) = std::fs::metadata(&audio_path) {
+                                                        // update in-memory and track.json byte size so integrity check stays green after tag write
+                                                        dl_store.update_bytes(&song_for_save.id, stat.len());
+                                                    }
+                                                }
+                                            }
                                         }
                                         if out.send(Reply::SongAbout { song_id: song_id.clone(), about }).is_ok() {
                                             wk();
@@ -3402,8 +3422,8 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
             crate::diag::log(&format!("Couldn't save offline about metadata for {}: {error}", song.id));
         }
     }
-    // give the downloaded audio its real extension (.flac, .m4a, .opus, .mp3, ...) before tagging so lofty and other players recognize it natively
-    let audio_dest = pending.rename_with_ext(meta.mime.as_deref(), Some(&meta.codec)).unwrap_or_else(|_| pending.audio());
+    // give the downloaded audio the song's real name and extension (<title>.flac, <title>.m4a, ...) before tagging
+    let audio_dest = pending.rename_with_ext(&song.title, meta.mime.as_deref(), Some(&meta.codec)).unwrap_or_else(|_| pending.audio());
     // embed all available metadata (title, artist, album, genre, date, credits, label, about, lyrics, cover) into the audio file
     let plain_lyrics = lyrics.as_ref().map(|l| l.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"));
     if let Err(error) = mochy_core::song_about::embed_audio_tags(

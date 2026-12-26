@@ -418,6 +418,23 @@ impl Downloads {
         Ok(())
     }
 
+    pub fn update_bytes(&self, id: &str, bytes: u64) {
+        if let Some(entry) = self.entries.lock().unwrap().get_mut(id) {
+            if matches!(entry.row.status, Status::Ready { .. }) {
+                entry.row.status = Status::Ready { bytes };
+            }
+        }
+        let track_json = self.track_dir(id).join("track.json");
+        if let Ok(data) = fs::read(&track_json) {
+            if let Ok(mut meta) = serde_json::from_slice::<serde_json::Value>(&data) {
+                meta["bytes"] = json!(bytes);
+                if let Ok(encoded) = serde_json::to_vec(&meta) {
+                    let _ = self.write_index(&track_json, &encoded);
+                }
+            }
+        }
+    }
+
     pub fn begin(&self, song: SongItem) -> Option<(u64, oneshot::Receiver<()>)> {
         if !supported(&song) {
             return None;
@@ -514,7 +531,7 @@ impl Downloads {
     }
 
     pub fn commit(&self, song: &SongItem, generation: u64, pending: &Pending, meta: &StreamMeta, duration: Option<f64>, bytes: u64) -> io::Result<()> {
-        let file_name = pending.current_audio_name();
+        let file_name = pending.current_audio_name(&song.title);
         let src_audio = pending.0.join(&file_name);
         if bytes == 0 || fs::metadata(&src_audio)?.len() != bytes {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Incomplete audio file"));
@@ -641,6 +658,21 @@ pub(crate) fn ext_for(mime: Option<&str>, codec: Option<&str>) -> &'static str {
     }
 }
 
+pub(crate) fn safe_file_stem(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    let limited: String = trimmed.chars().take(100).collect();
+    let final_stem = limited.trim().trim_end_matches(|c| c == '.' || c == ' ');
+    if final_stem.is_empty() {
+        "audio".to_string()
+    } else {
+        final_stem.to_string()
+    }
+}
+
 pub(crate) fn audio_file(dir: &Path, meta: Option<&serde_json::Value>) -> PathBuf {
     if let Some(name) = meta.and_then(|m| m["fileName"].as_str()).filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\')) {
         let p = dir.join(name);
@@ -664,7 +696,14 @@ impl Pending {
         self.0.join("audio")
     }
 
-    pub fn current_audio_name(&self) -> String {
+    pub fn current_audio_name(&self, title: &str) -> String {
+        let stem = safe_file_stem(title);
+        for ext in KNOWN_EXTS {
+            let named = format!("{stem}.{ext}");
+            if self.0.join(&named).is_file() {
+                return named;
+            }
+        }
         for ext in KNOWN_EXTS {
             let name = format!("audio.{ext}");
             if self.0.join(&name).is_file() {
@@ -674,10 +713,11 @@ impl Pending {
         "audio".to_string()
     }
 
-    pub fn rename_with_ext(&self, mime: Option<&str>, codec: Option<&str>) -> io::Result<PathBuf> {
+    pub fn rename_with_ext(&self, title: &str, mime: Option<&str>, codec: Option<&str>) -> io::Result<PathBuf> {
         let ext = ext_for(mime, codec);
+        let stem = safe_file_stem(title);
         let src = self.audio();
-        let dest = self.0.join(format!("audio.{ext}"));
+        let dest = self.0.join(format!("{stem}.{ext}"));
         if src.is_file() && src != dest {
             fs::rename(&src, &dest)?;
         }

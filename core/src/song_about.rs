@@ -234,7 +234,9 @@ pub fn embed_audio_tags(
     tag.set_title(song.title.clone());
     let artist_str = song.artist_names();
     if !artist_str.is_empty() {
-        tag.set_artist(artist_str);
+        tag.set_artist(artist_str.clone());
+        let album_artist = song.artists.first().map(|a| a.name.clone()).unwrap_or(artist_str);
+        tag.insert(TagItem::new(ItemKey::AlbumArtist, ItemValue::Text(album_artist)));
     }
     if let Some(album) = &song.album {
         tag.set_album(album.name.clone());
@@ -268,6 +270,7 @@ pub fn embed_audio_tags(
             .filter(|s| !s.trim().is_empty());
         if let Some(desc) = best_about {
             tag.set_comment(desc.to_string());
+            tag.insert(TagItem::new(ItemKey::Description, ItemValue::Text(desc.to_string())));
         }
     }
 
@@ -285,6 +288,7 @@ pub fn embed_audio_tags(
             .pic_type(PictureType::CoverFront)
             .mime_type(mime)
             .build();
+        tag.remove_picture_type(PictureType::CoverFront);
         tag.push_picture(pic);
     }
 

@@ -220,15 +220,22 @@ fn card_art<'a>(item: &'a YTItem, library: Option<&'a LibrarySnapshot>) -> Art<'
 
 fn local_playlist_art(summary: &PlaylistSummary) -> Art<'_> {
     if let Some(raw) = summary.cover.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-        return match CoverStyle::from_key(raw) {
-            Some(style) => Art::Generated {
+        if let Some(style) = CoverStyle::from_key(raw) {
+            return Art::Generated {
                 style,
                 title: &summary.name,
                 seed: &summary.id,
                 artwork: summary.covers.iter().map(String::as_str).find(|c| !c.is_empty()),
-            },
-            None => Art::Custom(raw),
-        };
+            };
+        }
+        let valid_image = std::path::Path::new(raw).is_absolute()
+            || raw.starts_with("https://")
+            || raw.starts_with("http://")
+            || raw.starts_with("local-art:")
+            || raw.starts_with("link-playlist-art:");
+        if valid_image {
+            return Art::Custom(raw);
+        }
     }
     artwork::summary_art(summary, None)
 }
