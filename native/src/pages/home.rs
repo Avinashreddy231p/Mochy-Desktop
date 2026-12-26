@@ -268,6 +268,7 @@ fn playlist_card(summary: &PlaylistSummary) -> PlaylistItem {
             !c.is_empty()
                 && CoverStyle::from_key(c).is_none()
                 && (std::path::Path::new(c).is_absolute()
+                    || c.starts_with('/')
                     || c.starts_with("https://")
                     || c.starts_with("http://")
                     || c.starts_with("local-art:")

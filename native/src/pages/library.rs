@@ -39,6 +39,7 @@ pub fn parse_cover_choice(raw: Option<&str>) -> Option<CoverChoice> {
         return Some(CoverChoice::Generated(style));
     }
     let valid_image = std::path::Path::new(value).is_absolute()
+        || value.starts_with('/')
         || value.starts_with("https://")
         || value.starts_with("http://")
         || value.starts_with("local-art:")

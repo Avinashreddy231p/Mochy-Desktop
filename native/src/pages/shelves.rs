@@ -229,6 +229,7 @@ fn local_playlist_art(summary: &PlaylistSummary) -> Art<'_> {
             };
         }
         let valid_image = std::path::Path::new(raw).is_absolute()
+            || raw.starts_with('/')
             || raw.starts_with("https://")
             || raw.starts_with("http://")
             || raw.starts_with("local-art:")
