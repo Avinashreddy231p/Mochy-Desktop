@@ -81,11 +81,18 @@ pub struct Playable {
 }
 
 // an album or a playlist, the way their page shows it
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Collection {
     pub title: String,
     pub subtitle: String,
     pub cover: Option<String>,
+    // raw style key (gt, gb, bl, bd) or custom picked image path for generated/custom playlist covers
+    pub cover_choice: Option<String>,
+    pub description: Option<String>,
+    pub creator: Option<String>,
+    pub created_at: Option<i64>,
+    pub is_pinned: bool,
+    pub device_name: Option<String>,
     pub songs: Vec<SongItem>,
     pub continuation: Option<String>,
 }
@@ -117,6 +124,7 @@ pub enum Reply {
     // live shows and music videos off the pages of the artists played most
     ArtistVideos { live: Vec<SongItem>, music: Vec<SongItem> },
     Collection { id: CollectionId, result: Result<Collection, String> },
+    PlaylistMore { id: String, result: Result<(Vec<SongItem>, Option<String>), String> },
     Image { key: String, pixels: Option<Pixels> },
     // the lyrics found, and every source that answered, for the source picker
     Lyrics { song_id: String, lyrics: Option<Lyrics>, picked: Option<LyricsProvider> },
@@ -299,6 +307,7 @@ enum Request {
     Next(String),
     More { seed: String, continuation: Option<String> },
     Collection(CollectionId),
+    PlaylistMore { id: String, token: String },
     Library,
     Stats(StatsRange),
     StatsGenres(Vec<String>),
@@ -1040,6 +1049,10 @@ impl Backend {
                                 Request::Collection(id) => {
                                     let result = load_collection(&innertube, &library, &id).await;
                                     Some(Reply::Collection { id, result })
+                                }
+                                Request::PlaylistMore { id, token } => {
+                                    let result = innertube.playlist_continuation(&token).await.map_err(|e| e.to_string());
+                                    Some(Reply::PlaylistMore { id, result })
                                 }
                                 // youtube music's own radio for the song, the queue that plays after a single pick
                                 Request::Next(song_id) => {
@@ -2151,6 +2164,10 @@ impl Backend {
         let _ = self.requests.send(Request::Playlist(edit));
     }
 
+    pub fn playlist_more(&self, id: String, token: String) {
+        let _ = self.requests.send(Request::PlaylistMore { id, token });
+    }
+
     pub fn toggle_like(&self, song: SongItem) {
         let _ = self.requests.send(Request::ToggleLike(song));
     }
@@ -2534,7 +2551,7 @@ async fn load_collection(innertube: &InnerTube, library: &Library, id: &Collecti
                 (true, Some(y)) => y.to_string(),
                 (true, None) => "Album".into(),
             };
-            Ok(Collection { title: page.album.title, subtitle, cover: Some(page.album.thumbnail), songs: page.songs, continuation: None })
+            Ok(Collection { title: page.album.title, subtitle, cover: Some(page.album.thumbnail), songs: page.songs, ..Collection::default() })
         }
         CollectionId::Playlist(playlist_id) => {
             if playlist_id == LOCAL_LIKED_ID {
@@ -2542,22 +2559,42 @@ async fn load_collection(innertube: &InnerTube, library: &Library, id: &Collecti
                 let snap = library.snapshot().await;
                 let cover = snap.liked_songs.first().map(|s| s.thumbnail.clone()).filter(|u| !u.is_empty());
                 let subtitle = song_count_label(snap.liked_songs.len());
-                return Ok(Collection { title: "Liked songs".into(), subtitle, cover, songs: snap.liked_songs, continuation: None });
+                return Ok(Collection { title: "Liked songs".into(), subtitle, cover, songs: snap.liked_songs, ..Collection::default() });
             }
-            if let Some((title, cover_choice, description, songs)) = library.playlist_songs(playlist_id).await {
-                let picked = cover_choice.filter(|c| local_image_path(c).is_some() || c.starts_with("http://") || c.starts_with("https://") || c.starts_with("link-playlist-art:"));
+            if let Some((title, cover_choice, description, created_at, is_pinned, device_name, songs)) = library.playlist_detail(playlist_id).await {
+                let picked = cover_choice.clone().filter(|c| local_image_path(c).is_some() || c.starts_with("http://") || c.starts_with("https://") || c.starts_with("link-playlist-art:"));
                 let cover = picked.or_else(|| songs.first().map(|s| s.thumbnail.clone()).filter(|u| !u.is_empty()));
                 // what it's about leads, the way the phone puts the description under the title
                 let count = song_count_label(songs.len());
-                let subtitle = match description {
+                let subtitle = match description.as_deref() {
                     Some(about) => format!("{about} \u{b7} {count}"),
                     None => count,
                 };
-                return Ok(Collection { title, subtitle, cover, songs, continuation: None });
+                return Ok(Collection {
+                    title,
+                    subtitle,
+                    cover,
+                    cover_choice,
+                    description,
+                    creator: None,
+                    created_at,
+                    is_pinned,
+                    device_name,
+                    songs,
+                    continuation: None,
+                });
             }
             let page = innertube.playlist(playlist_id).await.map_err(sorry)?;
             let subtitle = page.playlist.author.clone().or(page.playlist.song_count_text.clone()).unwrap_or_else(|| "Playlist".into());
-            Ok(Collection { title: page.playlist.title, subtitle, cover: page.playlist.thumbnail, songs: page.songs, continuation: page.continuation })
+            Ok(Collection {
+                title: page.playlist.title,
+                subtitle,
+                cover: page.playlist.thumbnail,
+                creator: page.playlist.author,
+                songs: page.songs,
+                continuation: page.continuation,
+                ..Collection::default()
+            })
         }
     }
 }

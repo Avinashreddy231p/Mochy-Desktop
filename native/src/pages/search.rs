@@ -1319,6 +1319,7 @@ mod tests {
             artist_stats: std::collections::HashMap::new(),
             artist_id_stats: std::collections::HashMap::new(),
             album_stats: std::collections::HashMap::new(),
+            playlist_stats: std::collections::HashMap::new(),
         }
     }
 

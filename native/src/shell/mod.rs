@@ -62,6 +62,7 @@ use playback::PlayQueue;
 use crate::gfx::{Color, Gpu, Rect, Renderer, RuntimeShader, Scene, TextSystem};
 use crate::images::Images;
 use crate::pages::collection::{Action, CollectionPage};
+use crate::pages::playlist::{self, Action as PlaylistAction, PlaylistUiState};
 use crate::pages::hero::HeroAction;
 use crate::pages::home::{Feed, Home};
 use crate::pages::library::{LibraryAction, LibraryPage};
@@ -178,6 +179,7 @@ pub struct Shell {
     pub queued_stream_meta: Option<crate::backend::StreamMeta>,
     // the phone's sheet for making a playlist or changing one of yours
     pub playlist_form: playlist_form::PlaylistForm,
+    playlist_ui: PlaylistUiState,
     // this computer's own queue set aside while the player shows the phone it steers
     pub steer: Option<steer::Steer>,
     // the steered phone's own settings, shown at the top of the settings window
@@ -374,6 +376,7 @@ impl Shell {
             stream_meta: None,
             queued_stream_meta: None,
             playlist_form: playlist_form::PlaylistForm::default(),
+            playlist_ui: PlaylistUiState::default(),
             steer: None,
             clock: 0.0,
             clock_at: 0.0,
@@ -794,6 +797,19 @@ impl Shell {
                         }
                     }
                     page.loaded = Some(result);
+                    self.playlist_ui.loading_more = false;
+                }
+            }
+            Reply::PlaylistMore { id, result } => {
+                self.playlist_ui.loading_more = false;
+                if let Some(page) = self.route.as_mut().filter(|p| matches!(&p.opened.id, CollectionId::Playlist(pid) if pid == &id)) {
+                    if let (Some(Ok(col_data)), Ok((more, next))) = (page.loaded.as_mut(), result) {
+                        let existing: HashSet<String> = col_data.songs.iter().map(|s| s.id.clone()).collect();
+                        col_data.songs.extend(more.into_iter().filter(|s| !existing.contains(&s.id)));
+                        col_data.continuation = next;
+                    } else if let Some(Ok(col_data)) = page.loaded.as_mut() {
+                        col_data.continuation = None;
+                    }
                 }
             }
             Reply::Settings(s) => {
@@ -910,6 +926,16 @@ impl Shell {
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
                     self.home.set_library(snapshot.clone());
                     self.library.accept(snapshot);
+                    // refresh an open local or liked playlist live when edits, likes, pins, or removals land
+                    if let Some(CollectionId::Playlist(pid)) = self.route.as_ref().map(|r| &r.opened.id) {
+                        let is_local = pid == crate::backend::LOCAL_LIKED_ID
+                            || self.library.snapshot().is_some_and(|s| {
+                                s.playlists.iter().any(|p| p.id == *pid) || s.device_playlists.iter().any(|p| p.id == *pid)
+                            });
+                        if is_local {
+                            self.backend.collection(CollectionId::Playlist(pid.clone()));
+                        }
+                    }
                     self.maybe_auto_launch_onboarding();
                     if self.stats.loaded_once {
                         if self.tab == Tab::Stats {
@@ -2273,7 +2299,151 @@ impl Shell {
             scene.fill(main, 0.0, Color::BLACK);
         }
         // your own playlist's songs can be dragged into a new order, and a drop is saved by song id
+        let is_playlist = matches!(&page.opened.id, CollectionId::Playlist(_));
         page.editable = matches!(&page.opened.id, CollectionId::Playlist(pid) if sheet::is_yours(self, pid));
+        if is_playlist {
+            let can_drag = page.editable
+                && self.playlist_ui.sort == 0
+                && self.playlist_ui.filter == 0
+                && self.playlist_ui.search.trim().is_empty()
+                && !self.playlist_ui.selecting
+                && !self.playlist_ui.full_stats;
+            let count = page.songs().len();
+            let drag = if can_drag && count > 0 {
+                let d = ui.reorder(id("pl-rows"), count, self.playlist_ui.active_stride(), |i| id_at("collection-grip", i));
+                if let (Some((from, to, _)), Some(Ok(col_data)), CollectionId::Playlist(pid)) = (d.dropped, page.loaded.as_mut(), &page.opened.id) {
+                    let song_id = col_data.songs[from].id.clone();
+                    let onto = col_data.songs[to].id.clone();
+                    let song = col_data.songs.remove(from);
+                    col_data.songs.insert(to, song);
+                    self.backend.playlist(PlaylistEdit::Move { playlist_id: pid.clone(), song_id, onto });
+                }
+                d
+            } else {
+                crate::ui::Reorder::default()
+            };
+            let snap = self.library.snapshot();
+            let profile_name = self.settings.profile_name.as_str();
+            let action = {
+                let mut covers = Covers::new(&mut self.images, &self.backend, scale);
+                playlist::backdrop(scene, &mut covers, page.cover(), main, theme);
+                let (view, action) = playlist::view(
+                    &mut self.playlist_ui,
+                    ui,
+                    &mut covers,
+                    &frame,
+                    main,
+                    &page.opened,
+                    page.loaded.as_ref(),
+                    page.editable,
+                    profile_name,
+                    snap,
+                    &self.liked_ids,
+                    playing_id.as_deref(),
+                    sounding,
+                    &drag,
+                );
+                ui.render(scene, text, view, main);
+                action
+            };
+            let reload = page.opened.id.clone();
+            let all_songs = page.songs().to_vec();
+            if is_closing {
+                self.closing_route = Some(page);
+                return;
+            }
+            self.route = Some(page);
+            match action {
+                PlaylistAction::None => {}
+                PlaylistAction::Back => self.close_route(),
+                PlaylistAction::Retry => {
+                    if let Some(r) = self.route.as_mut() {
+                        r.loaded = None;
+                    }
+                    self.backend.collection(reload);
+                }
+                PlaylistAction::Play(songs, i) => self.play_list(songs, i),
+                PlaylistAction::Shuffle(songs) => {
+                    self.play_list(songs, 0);
+                    self.set_shuffle(true);
+                }
+                PlaylistAction::Edit(pid) => playlist_form::open_edit(self, &pid),
+                PlaylistAction::Download => {
+                    if let (CollectionId::Playlist(id), Some(Ok(collection))) = (reload, self.route.as_ref().and_then(|p| p.loaded.as_ref())) {
+                        self.backend.download_playlist(crate::downloads::DownloadPlaylist {
+                            id, title: collection.title.clone(), songs: all_songs, cover: collection.cover.clone(), cover_file: None,
+                        }, collection.continuation.clone(), settings_prefs::high_quality_stream(&self.settings));
+                        self.show_downloads();
+                        self.toast("Preparing playlist download…".into());
+                    }
+                }
+                PlaylistAction::AddToLocal => {
+                    if let Some(Ok(collection)) = self.route.as_ref().and_then(|p| p.loaded.as_ref()) {
+                        let title = collection.title.clone();
+                        let cover = collection.cover.clone();
+                        let existing = self.library.snapshot().and_then(|s| {
+                            s.playlists.iter().find(|p| p.name.eq_ignore_ascii_case(&title)).map(|p| p.id.clone())
+                        });
+                        self.backend.save_device_playlist_local(title, cover, all_songs, existing);
+                    }
+                }
+                PlaylistAction::PlaylistMenu(anchor, at_pointer) => {
+                    if let CollectionId::Playlist(pid) = &reload {
+                        let title = self.route.as_ref().and_then(|p| p.loaded.as_ref()).and_then(|r| r.as_ref().ok()).map(|c| c.title.clone()).unwrap_or_default();
+                        let cover = self.route.as_ref().and_then(|p| p.cover().map(str::to_string));
+                        let item = mochy_core::youtube::models::YTItem::Playlist(mochy_core::youtube::models::PlaylistItem {
+                            id: pid.clone(),
+                            title,
+                            author: None,
+                            song_count_text: None,
+                            thumbnail: cover,
+                        });
+                        sheet::open_item(self, item, anchor, if at_pointer { ui.input.pointer } else { None });
+                    }
+                }
+                PlaylistAction::ToggleLike(song) => self.backend.toggle_like(song),
+                PlaylistAction::RowMenu(song, anchor, at_pointer) => {
+                    sheet::open_listed(self, song, &reload, anchor, if at_pointer { ui.input.pointer } else { None });
+                }
+                PlaylistAction::LoadMore(pid, token) => {
+                    self.playlist_ui.loading_more = true;
+                    self.backend.playlist_more(pid, token);
+                }
+                PlaylistAction::QueueSongs(songs) => {
+                    let count = songs.len();
+                    for song in songs {
+                        self.add_to_queue(song);
+                    }
+                    self.toast(if count == 1 { "Added to queue.".into() } else { format!("Added {count} songs to queue.") });
+                }
+                PlaylistAction::LikeSongs(songs) => {
+                    let mut added = 0usize;
+                    for song in songs {
+                        if !self.liked_ids.contains(&song.id) {
+                            self.backend.toggle_like(song);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.toast(if added == 1 { "Liked 1 song.".into() } else { format!("Liked {added} songs.") });
+                    }
+                }
+                PlaylistAction::RemoveSongs(pid, ids) => {
+                    let count = ids.len();
+                    for song_id in ids {
+                        self.backend.playlist(PlaylistEdit::Remove { song_id, playlist_id: pid.clone() });
+                    }
+                    self.toast(if count == 1 { "Removed 1 song.".into() } else { format!("Removed {count} songs.") });
+                }
+                PlaylistAction::AddSongsToPlaylist(songs, playlist_id, name) => {
+                    self.backend.playlist(PlaylistEdit::AddAll { songs, playlist_id, name });
+                }
+                PlaylistAction::NewPlaylistWithSongs(songs) => {
+                    playlist_form::open_new(self, songs);
+                }
+            }
+            return;
+        }
         let (drag, moved) = page.reorder(ui);
         if let (Some((song_id, onto)), CollectionId::Playlist(pid)) = (moved, &page.opened.id) {
             self.backend.playlist(PlaylistEdit::Move { playlist_id: pid.clone(), song_id, onto });

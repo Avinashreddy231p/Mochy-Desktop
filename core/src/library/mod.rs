@@ -459,6 +459,8 @@ pub struct LibrarySnapshot {
     pub artist_id_stats: HashMap<String, EntityStat>,
     #[serde(default)]
     pub album_stats: HashMap<String, EntityStat>,
+    #[serde(default)]
+    pub playlist_stats: HashMap<String, EntityStat>,
 }
 
 pub struct Library {
@@ -1601,6 +1603,18 @@ impl Library {
         let mut album_stats: HashMap<String, EntityStat> = HashMap::new();
         let mut album_primary_keys: HashSet<String> = HashSet::new();
         let mut album_alias_map: HashMap<String, Option<String>> = HashMap::new();
+        let mut playlist_stats: HashMap<String, EntityStat> = HashMap::new();
+        let mut song_to_playlists: HashMap<&str, Vec<&str>> = HashMap::new();
+        for p in &store.playlists {
+            for sid in &p.song_ids {
+                song_to_playlists.entry(sid.as_str()).or_default().push(p.id.as_str());
+            }
+        }
+        for p in &store.mirrored {
+            for sid in &p.song_ids {
+                song_to_playlists.entry(sid.as_str()).or_default().push(p.id.as_str());
+            }
+        }
         let record = |map: &mut HashMap<String, EntityStat>, key: String, at: i64, ms: i64| {
             let e = map.entry(key).or_default();
             e.plays += 1;
@@ -1619,6 +1633,11 @@ impl Library {
                 entry.item.duration.unwrap_or(200).max(0) * 1000
             };
             record(&mut song_stats, ev.song_id.clone(), ev.played_at, ms);
+            if let Some(pids) = song_to_playlists.get(ev.song_id.as_str()) {
+                for pid in pids {
+                    record(&mut playlist_stats, (*pid).to_string(), ev.played_at, ms);
+                }
+            }
             let mut seen_a = HashSet::new();
             let mut seen_aid = HashSet::new();
             for artist in &entry.item.artists {
@@ -1685,6 +1704,7 @@ impl Library {
         assign_ranks(&mut artist_stats, None);
         assign_ranks(&mut artist_id_stats, None);
         assign_ranks(&mut album_stats, Some(&album_primary_keys));
+        assign_ranks(&mut playlist_stats, None);
         let _ = artist_id_to_names;
         for (alias, target) in album_alias_map {
             // never overwrite a distinct album whose own canonical key happens to equal this alias, or an ambiguous name
@@ -1712,6 +1732,7 @@ impl Library {
             artist_stats,
             artist_id_stats,
             album_stats,
+            playlist_stats,
         }
     }
 
@@ -1755,6 +1776,28 @@ impl Library {
                 .filter_map(|sid| store.songs.get(sid).map(|s| s.item.clone()))
                 .collect();
             return Some((p.name.clone(), p.cover.clone(), p.description.clone(), songs));
+        }
+        None
+    }
+
+    // full metadata (created_at, is_pinned, device_name, cover choice, description, songs) for the playlist detail view
+    pub async fn playlist_detail(&self, id: &str) -> Option<(String, Option<String>, Option<String>, Option<i64>, bool, Option<String>, Vec<SongItem>)> {
+        let store = self.data.read().await;
+        if let Some(p) = store.playlists.iter().find(|p| p.id == id) {
+            let songs = p
+                .song_ids
+                .iter()
+                .filter_map(|sid| store.songs.get(sid).map(|s| s.item.clone()))
+                .collect();
+            return Some((p.name.clone(), p.cover.clone(), p.description.clone(), Some(p.created_at), p.is_pinned, None, songs));
+        }
+        if let Some(p) = store.mirrored.iter().find(|p| p.id == id) {
+            let songs = p
+                .song_ids
+                .iter()
+                .filter_map(|sid| store.songs.get(sid).map(|s| s.item.clone()))
+                .collect();
+            return Some((p.name.clone(), p.cover.clone(), p.description.clone(), None, false, Some(p.device_name.clone()), songs));
         }
         None
     }

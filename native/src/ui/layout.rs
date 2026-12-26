@@ -596,12 +596,12 @@ impl Engine {
     }
 }
 
-// the bar's shape: a thin pill at rest that widens under the pointer, inset from the view's edge
-const BAR_INSET: f32 = 4.0;
-const BAR_REST: f32 = 5.0;
-const BAR_WIDE: f32 = 8.0;
+// the bar's shape: a thin overlay pill at rest that widens subtly under the pointer, inset from the view's edge
+const BAR_INSET: f32 = 3.0;
+const BAR_REST: f32 = 3.0;
+const BAR_WIDE: f32 = 5.5;
 // the strip that takes the pointer, wider than the bar so it's easy to catch
-const BAR_HIT: f32 = 14.0;
+const BAR_HIT: f32 = 12.0;
 const THUMB_MIN: f32 = 32.0;
 
 fn paint_scrollbar(p: &mut Painter<'_>, hits: &mut Vec<Hit>, id: Id, state: &mut Scroll, rect: Rect, visible: Rect, clear: (f32, f32)) {
@@ -620,11 +620,11 @@ fn paint_scrollbar(p: &mut Painter<'_>, hits: &mut Vec<Hit>, id: Id, state: &mut
     let glow = state.glow.clamp(0.0, 1.0);
     let w = BAR_REST + (BAR_WIDE - BAR_REST) * glow;
     let right = rect.x + rect.w - BAR_INSET;
-    // the track only shows once the bar is lit, the thumb always shows faintly so it's clear the page scrolls
+    // subtle overlay track only shows once lit; thumb stays faint at rest
     if glow > 0.01 {
-        p.scene.fill(Rect::new(right - w, top, w, len), w * 0.5, crate::gfx::Color::WHITE.with_alpha(0.06 * glow));
+        p.scene.fill(Rect::new(right - w, top, w, len), w * 0.5, crate::gfx::Color::WHITE.with_alpha(0.04 * glow));
     }
-    p.scene.fill(Rect::new(right - w, thumb_y, w, thumb), w * 0.5, crate::gfx::Color::WHITE.with_alpha(0.3 + 0.3 * glow));
+    p.scene.fill(Rect::new(right - w, thumb_y, w, thumb), w * 0.5, crate::gfx::Color::WHITE.with_alpha(0.18 + 0.34 * glow));
 
     let strip = Rect::new(rect.x + rect.w - BAR_HIT, top, BAR_HIT, len).intersect(&visible);
     if !strip.is_empty() {
