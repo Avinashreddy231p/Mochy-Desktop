@@ -2303,6 +2303,7 @@ impl Shell {
         page.editable = matches!(&page.opened.id, CollectionId::Playlist(pid) if sheet::is_yours(self, pid));
         if is_playlist {
             let can_drag = page.editable
+                && self.playlist_ui.view_mode != playlist::ViewMode::Masonry
                 && self.playlist_ui.sort == 0
                 && self.playlist_ui.filter == 0
                 && self.playlist_ui.search.trim().is_empty()

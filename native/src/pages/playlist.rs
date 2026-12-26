@@ -64,6 +64,14 @@ pub const FILTERS: [&str; 6] = [
     "> 4 min",
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewMode {
+    #[default]
+    Comfort,
+    Compact,
+    Masonry,
+}
+
 #[derive(Default)]
 pub struct PlaylistUiState {
     pub sort: usize,
@@ -71,7 +79,7 @@ pub struct PlaylistUiState {
     pub filter: usize,
     pub filter_open: bool,
     pub search_open: bool,
-    pub compact: bool,
+    pub view_mode: ViewMode,
     pub search: String,
     pub loading_more: bool,
     pub full_stats: bool,
@@ -106,7 +114,10 @@ impl PlaylistUiState {
     }
 
     pub fn active_stride(&self) -> f32 {
-        if self.compact { STRIDE_COMPACT } else { STRIDE }
+        match self.view_mode {
+            ViewMode::Compact => STRIDE_COMPACT,
+            _ => STRIDE,
+        }
     }
 }
 
@@ -349,11 +360,13 @@ pub fn view<'a>(
         state.selected.retain(|sid| valid.contains(sid.as_str()));
     }
 
-    // unified toolbar interactions: collapsible search, filter toggle, view density
+    // unified toolbar interactions: collapsible search, filter toggle, 3-mode view switcher
     let search_open_id = id("pl-search-open");
     let search_clear_id = id("pl-search-clear");
     let filter_btn_id = id("pl-filter-btn");
-    let view_btn_id = id("pl-view-toggle");
+    let view_comfort_id = id("pl-view-comfort");
+    let view_compact_id = id("pl-view-compact");
+    let view_masonry_id = id("pl-view-masonry");
 
     if ui.clicked(search_open_id) {
         state.search_open = true;
@@ -365,8 +378,14 @@ pub fn view<'a>(
     if ui.clicked(filter_btn_id) {
         state.filter_open = !state.filter_open;
     }
-    if ui.clicked(view_btn_id) {
-        state.compact = !state.compact;
+    if ui.clicked(view_comfort_id) {
+        state.view_mode = ViewMode::Comfort;
+    }
+    if ui.clicked(view_compact_id) {
+        state.view_mode = ViewMode::Compact;
+    }
+    if ui.clicked(view_masonry_id) {
+        state.view_mode = ViewMode::Masonry;
     }
     for i in 0..FILTERS.len() {
         if ui.clicked(id_at("pl-filter-chip", i)) {
@@ -515,7 +534,12 @@ pub fn view<'a>(
     }
 
     let ordered_songs = || -> Vec<SongItem> { visible_indices.iter().map(|&i| all_songs[i].clone()).collect() };
-    let can_reorder = editable && state.sort == 0 && state.filter == 0 && query.is_empty() && !state.selecting;
+    let can_reorder = editable
+        && state.view_mode != ViewMode::Masonry
+        && state.sort == 0
+        && state.filter == 0
+        && query.is_empty()
+        && !state.selecting;
 
     // hero button clicks
     let play_id = id("pl-play");
@@ -847,19 +871,29 @@ pub fn view<'a>(
         );
     }
 
-    let v_lit = hover(ui, view_btn_id);
-    let view_btn = row()
-        .id(view_btn_id)
-        .h(26.0)
-        .px(10.0)
-        .gap(5.0)
+    let view_seg = |ui: &mut Ui, btn_id: Id, ico: &'static str, mode: ViewMode| -> El<'a> {
+        let active = state.view_mode == mode;
+        let lit = hover(ui, btn_id);
+        row()
+            .id(btn_id)
+            .size(26.0, 22.0)
+            .radius(11.0)
+            .center()
+            .bg(if active { ACCENT } else { SURFACE_HOVER.with_alpha(0.55 * lit) })
+            .child(icon(ico, 11.5, if active { ACCENT_INK } else { TEXT_SECONDARY.lerp(TEXT, lit) }))
+    };
+    let view_switcher = row()
+        .h(28.0)
         .no_shrink()
-        .radius(13.0)
+        .pad(3.0, 3.0, 3.0, 3.0)
+        .gap(2.0)
+        .radius(14.0)
         .align_center()
-        .bg(SURFACE_HOVER.with_alpha(0.55 + 0.45 * v_lit))
+        .bg(Color::WHITE.with_alpha(0.05))
         .stroke(1.0, BORDER_SUBTLE)
-        .child(icon(if state.compact { "grid" } else { "list" }, 11.0, TEXT_SECONDARY))
-        .child(text(if state.compact { "Compact" } else { "Comfort" }, font(11.0, TEXT_SECONDARY)));
+        .child(view_seg(ui, view_comfort_id, "list", ViewMode::Comfort))
+        .child(view_seg(ui, view_compact_id, "swap", ViewMode::Compact))
+        .child(view_seg(ui, view_masonry_id, "grid", ViewMode::Masonry));
 
     let toolbar_row_2 = row()
         .w_full()
@@ -868,7 +902,7 @@ pub fn view<'a>(
         .justify_between()
         .gap(10.0)
         .child(sort_pills)
-        .child(view_btn);
+        .child(view_switcher);
 
     let filter_strip = if state.filter_open {
         let mut strip = row().w_full().no_shrink().gap(6.0).wrap().align_center().child(text("Filter:", font(11.0, TEXT_TERTIARY)).margin(0.0, 4.0, 0.0, 2.0));
@@ -1017,30 +1051,57 @@ pub fn view<'a>(
         .child_opt(batch_bar);
 
     let list_id = id("pl-rows");
-    let scroll_list = build_tracks_scroll(
-        ui,
-        covers,
-        loaded,
-        all_songs,
-        &visible_indices,
-        &query,
-        state.filter,
-        is_liked,
-        editable,
-        can_reorder,
-        state.compact,
-        state.selecting,
-        &mut state.selected,
-        playing,
-        sounding,
-        liked_ids,
-        drag,
-        list_id,
-        area.h,
-        &pid,
-        state.loading_more,
-        &mut action,
-    );
+    let right_inner_w = if split { (usable - left_w - BENTO_GAP - 28.0).max(240.0) } else { (usable - 28.0).max(240.0) };
+    let scroll_list = if state.view_mode == ViewMode::Masonry {
+        build_masonry_scroll(
+            ui,
+            covers,
+            loaded,
+            all_songs,
+            &visible_indices,
+            &query,
+            state.filter,
+            is_liked,
+            editable,
+            state.selecting,
+            &mut state.selected,
+            snap,
+            playing,
+            sounding,
+            liked_ids,
+            list_id,
+            right_inner_w,
+            area.h,
+            &pid,
+            state.loading_more,
+            &mut action,
+        )
+    } else {
+        build_tracks_scroll(
+            ui,
+            covers,
+            loaded,
+            all_songs,
+            &visible_indices,
+            &query,
+            state.filter,
+            is_liked,
+            editable,
+            can_reorder,
+            state.view_mode == ViewMode::Compact,
+            state.selecting,
+            &mut state.selected,
+            playing,
+            sounding,
+            liked_ids,
+            drag,
+            list_id,
+            area.h,
+            &pid,
+            state.loading_more,
+            &mut action,
+        )
+    };
 
     let tracks_card = col()
         .w_full()
@@ -1537,6 +1598,333 @@ fn build_cover<'a>(
             .bg(SURFACE_HOVER)
             .stroke(1.0, BORDER_SUBTLE)
             .child(icon("music", 36.0, TEXT_SECONDARY)),
+    }
+}
+
+// true Pinterest-style masonry: equal fixed-width columns, natural uncropped aspect ratios, image-dominant pins with wrapped captions
+#[allow(clippy::too_many_arguments)]
+fn build_masonry_scroll<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    loaded: Option<&'a Result<Collection, String>>,
+    all_songs: &'a [SongItem],
+    visible_indices: &[usize],
+    query: &str,
+    filter: usize,
+    is_liked: bool,
+    editable: bool,
+    selecting: bool,
+    selected: &mut HashSet<String>,
+    snap: Option<&LibrarySnapshot>,
+    playing: Option<&str>,
+    sounding: bool,
+    liked_ids: &HashSet<String>,
+    list_id: Id,
+    inner_w: f32,
+    viewport_h: f32,
+    pid: &str,
+    loading_more: bool,
+    action: &mut Action,
+) -> El<'a> {
+    let gap = 14.0;
+    let pin_gap = 18.0;
+    let cols = if inner_w >= 1120.0 {
+        5
+    } else if inner_w >= 860.0 {
+        4
+    } else if inner_w >= 580.0 {
+        3
+    } else {
+        2
+    };
+    let col_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).floor().max(120.0);
+
+    let scroll = col()
+        .scroll_y(list_id)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pad(14.0, 14.0, 22.0, 14.0)
+        .gap(14.0);
+
+    match loaded {
+        None => {
+            let mut columns: Vec<El<'a>> = (0..cols).map(|_| col().w(col_w).no_shrink().gap(pin_gap)).collect();
+            for i in 0..(cols * 2) {
+                let c_idx = i % cols;
+                let skeleton = col()
+                    .w(col_w)
+                    .no_shrink()
+                    .gap(6.0)
+                    .child(div().w(col_w).h(col_w).no_shrink().radius(14.0).bg(Color::WHITE.with_alpha(0.05)))
+                    .child(div().w(col_w * 0.72).h(10.0).radius(5.0).bg(Color::WHITE.with_alpha(0.05)));
+                let cur = std::mem::replace(&mut columns[c_idx], div());
+                columns[c_idx] = cur.child(skeleton);
+            }
+            let mut grid = row().w_full().gap(gap).align_start();
+            for c in columns {
+                grid = grid.child(c);
+            }
+            scroll.child(grid)
+        }
+        Some(Err(message)) => scroll.child(
+            col()
+                .w_full()
+                .pad(36.0, 20.0, 36.0, 20.0)
+                .align_center()
+                .gap(12.0)
+                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)))
+                .child(
+                    row()
+                        .id(id("pl-retry"))
+                        .h(36.0)
+                        .px(18.0)
+                        .radius(18.0)
+                        .center()
+                        .bg(ACCENT)
+                        .child(text("Try again", bold(13.0, ACCENT_INK))),
+                ),
+        ),
+        Some(Ok(collection)) => {
+            if visible_indices.is_empty() {
+                let (heading, body) = if !query.is_empty() || filter != 0 {
+                    ("No matching tracks", "Try a different search or clear your filter.")
+                } else if is_liked {
+                    ("No liked songs yet", "Tap the heart on any song to collect it here.")
+                } else if editable {
+                    ("This playlist is empty", "Use the menu on any song to add it here.")
+                } else {
+                    ("No tracks available", "This playlist doesn't have any playable tracks right now.")
+                };
+                return scroll.child(
+                    col()
+                        .w_full()
+                        .pad(56.0, 24.0, 56.0, 24.0)
+                        .align_center()
+                        .gap(8.0)
+                        .child(icon("music", 32.0, TEXT_TERTIARY))
+                        .child(text(heading, bold(15.5, TEXT)))
+                        .child(text(body, font(13.0, TEXT_SECONDARY))),
+                );
+            }
+
+            // normalize listening time across visible tracks so every pin scales smoothly with zero outliers
+            let max_listen_ms = visible_indices
+                .iter()
+                .filter_map(|&idx| snap.and_then(|s| s.song_stats.get(&all_songs[idx].id)).map(|st| st.play_time_ms))
+                .max()
+                .unwrap_or(0);
+
+            let dots_h = 20.0;
+            // exact greedy shortest-column waterfall placement (no variable text height -> zero unexpected gaps)
+            let mut col_heights = vec![0.0f32; cols];
+            let mut col_items: Vec<Vec<(usize, usize, f32, i64)>> = vec![Vec::new(); cols];
+
+            for (vis_i, &src_i) in visible_indices.iter().enumerate() {
+                let song = &all_songs[src_i];
+                let listen_ms = snap.and_then(|s| s.song_stats.get(&song.id)).map_or(0, |st| st.play_time_ms);
+                let ratio = pinterest_aspect(&song.id, listen_ms, max_listen_ms);
+                let art_h = (col_w * ratio).round().max(84.0);
+                let pin_h = art_h + dots_h + pin_gap;
+
+                let best = col_heights
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                col_items[best].push((vis_i, src_i, art_h, listen_ms));
+                col_heights[best] += pin_h;
+            }
+
+            // trigger remote continuation pagination near the bottom of the tallest column
+            if let Some(token) = collection.continuation.as_ref() {
+                let max_h = col_heights.iter().copied().fold(0.0f32, f32::max);
+                let scroll_y = ui.scroll_offset(list_id);
+                if !loading_more && scroll_y + viewport_h >= max_h - 320.0 {
+                    *action = Action::LoadMore(pid.to_string(), token.clone());
+                }
+            }
+
+            let mut columns: Vec<El<'a>> = Vec::with_capacity(cols);
+            for items in col_items {
+                // explicit fixed width on every column prevents any single column from stretching wider
+                let mut col_el = col().w(col_w).no_shrink().gap(pin_gap);
+                for (vis_i, src_i, art_h, listen_ms) in items {
+                    let song = &all_songs[src_i];
+                    let me = id_at("pl-mcard", src_i);
+                    let more = id_at("pl-mcard-more", src_i);
+                    let like = id_at("pl-mcard-like", src_i);
+                    let is_checked = selected.contains(&song.id);
+
+                    if ui.clicked(me) {
+                        if selecting {
+                            if is_checked {
+                                selected.remove(&song.id);
+                            } else {
+                                selected.insert(song.id.clone());
+                            }
+                        } else {
+                            let ordered: Vec<SongItem> = visible_indices.iter().map(|&idx| all_songs[idx].clone()).collect();
+                            *action = Action::Play(ordered, vis_i);
+                        }
+                    }
+                    if !selecting {
+                        if ui.clicked(like) {
+                            *action = Action::ToggleLike(song.clone());
+                        }
+                        if ui.clicked(more) {
+                            *action = Action::RowMenu(song.clone(), more, false);
+                        }
+                        if ui.context_clicked(me) || ui.context_clicked(more) {
+                            *action = Action::RowMenu(song.clone(), more, true);
+                        }
+                    }
+
+                    let lit = hover(ui, me).max(hover(ui, like));
+                    let more_lit = hover(ui, more);
+                    let like_lit = hover(ui, like);
+                    let current = Some(song.id.as_str()) == playing;
+                    let liked = liked_ids.contains(&song.id);
+
+                    // sharp cover-cropped high-res artwork centered inside frameless rounded bounds (never stretched)
+                    let side = col_w.max(art_h);
+                    let off_x = ((col_w - side) * 0.5).round();
+                    let off_y = ((art_h - side) * 0.5).round();
+                    let tex = covers.get(&song.thumbnail, side, side);
+                    let listen_label = if listen_ms > 0 {
+                        mochy_core::stats::format_short_duration(listen_ms)
+                    } else {
+                        String::new()
+                    };
+
+                    // pure frameless rounded image: zero border/frame at rest
+                    let mut art = div()
+                        .id(me)
+                        .w(col_w)
+                        .h(art_h)
+                        .no_shrink()
+                        .radius(16.0)
+                        .clip()
+                        .bg(SURFACE_HOVER)
+                        .child_opt(tex.map(|t| image(t).size(side, side).offset(off_x, off_y)));
+
+                    if selecting && is_checked {
+                        art = art.stroke(2.0, ACCENT);
+                    } else if current {
+                        art = art.stroke(2.0, ACCENT.with_alpha(0.85));
+                    }
+
+                    let art = art
+                        .child_if(selecting, || {
+                            row()
+                                .absolute(Some(10.0), None, None, Some(10.0))
+                                .size(22.0, 22.0)
+                                .radius(7.0)
+                                .center()
+                                .bg(if is_checked { ACCENT } else { Color::BLACK.with_alpha(0.55) })
+                                .stroke(1.5, if is_checked { ACCENT } else { Color::WHITE.with_alpha(0.8) })
+                                .child_if(is_checked, || icon("check", 12.0, ACCENT_INK))
+                        })
+                        .child_if(!selecting && (current || lit > 0.04), || {
+                            let overlay_alpha = if current { 0.90 } else { lit };
+                            div()
+                                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                                .opacity(overlay_alpha)
+                                .bg(Color::BLACK.with_alpha(0.40))
+                                .child(
+                                    row()
+                                        .id(like)
+                                        .absolute(Some(10.0), Some(10.0), None, None)
+                                        .size(30.0, 30.0)
+                                        .radius(15.0)
+                                        .center()
+                                        .bg(Color::BLACK.with_alpha(0.55 + 0.25 * like_lit))
+                                        .child(icon(if liked { "heartFilled" } else { "heart" }, 13.5, if liked { ACCENT } else { Color::WHITE })),
+                                )
+                                .child(
+                                    div()
+                                        .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                                        .center()
+                                        .child(
+                                            row()
+                                                .size(40.0, 40.0)
+                                                .radius(20.0)
+                                                .center()
+                                                .bg(if current { ACCENT } else { Color::WHITE.with_alpha(0.92) })
+                                                .shadow(4.0, 14.0, Color::BLACK.with_alpha(0.45))
+                                                .child(icon(if current && sounding { "pause" } else { "play" }, 15.0, if current { ACCENT_INK } else { Color::BLACK })),
+                                        ),
+                                )
+                                .child(
+                                    col()
+                                        .absolute(None, Some(12.0), Some(10.0), Some(12.0))
+                                        .gap(2.0)
+                                        .child(text_raw(song.title.as_str(), bold(12.0, Color::WHITE).lines(1)))
+                                        .child(
+                                            row()
+                                                .w_full()
+                                                .align_center()
+                                                .justify_between()
+                                                .gap(6.0)
+                                                .child(text(song.artist_names(), font(10.5, Color::WHITE.with_alpha(0.82)).lines(1)).grow(1.0).min_w(0.0))
+                                                .child_if(!listen_label.is_empty(), || text(listen_label, bold(10.5, ACCENT).lines(1)).no_shrink()),
+                                        ),
+                                )
+                        });
+
+                    // quiet Pinterest "•••" tucked directly under bottom-right of the frameless artwork
+                    let dots = row()
+                        .w(col_w)
+                        .h(dots_h)
+                        .no_shrink()
+                        .justify_end()
+                        .align_center()
+                        .child(
+                            row()
+                                .id(more)
+                                .size(24.0, 18.0)
+                                .radius(9.0)
+                                .center()
+                                .bg(SURFACE_HOVER.with_alpha(more_lit * 0.85))
+                                .child(icon("more", 13.5, TEXT_TERTIARY.lerp(TEXT, lit.max(more_lit)))),
+                        );
+
+                    col_el = col_el.child(col().w(col_w).no_shrink().child(art).child(dots));
+                }
+                columns.push(col_el);
+            }
+
+            let mut grid = row().w_full().gap(gap).align_start();
+            for c in columns {
+                grid = grid.child(c);
+            }
+            let out = scroll.child(grid);
+            if loading_more {
+                out.child(row().w_full().h(44.0).center().child(text("Loading more tracks…", font(12.5, TEXT_TERTIARY))))
+            } else {
+                out
+            }
+        }
+    }
+}
+
+// sizes each Pinterest pin smoothly by listening time (sqrt curve avoids one outlier dominating)
+fn pinterest_aspect(id: &str, listen_ms: i64, max_listen_ms: i64) -> f32 {
+    if max_listen_ms > 0 && listen_ms > 0 {
+        let t = (listen_ms as f32 / max_listen_ms as f32).clamp(0.0, 1.0).sqrt();
+        return 0.78 + t * 0.64; // 0.78x (light) .. 1.42x (most listened)
+    }
+    let mut hash: u64 = 14695981039346656037;
+    for b in id.bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    match hash % 4 {
+        0 => 0.82,
+        1 => 0.96,
+        2 => 1.12,
+        _ => 0.88,
     }
 }
 
