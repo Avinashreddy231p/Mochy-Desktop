@@ -243,3 +243,81 @@ pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static 
     }
     strip
 }
+
+// a pill button that opens a crisp dropdown menu of sort choices instead of click-to-cycle
+pub fn sort_dropdown<'a>(
+    ui: &mut Ui,
+    prefix: &'static str,
+    options: &[&'static str],
+    active: usize,
+    open: &mut bool,
+) -> (El<'a>, Option<usize>) {
+    let trigger_id = crate::ui::id(prefix);
+    let mut picked = None;
+    if ui.clicked(trigger_id) {
+        *open = !*open;
+    }
+    if *open {
+        for i in 0..options.len() {
+            if ui.clicked(id_at(prefix, i + 1)) {
+                picked = Some(i);
+                *open = false;
+            }
+        }
+    }
+    let label = format!(
+        "{}: {}",
+        crate::i18n::tr_str("Sort"),
+        crate::i18n::tr_str(options[active.min(options.len().saturating_sub(1))]),
+    );
+    let lit = hover(ui, trigger_id);
+    let press = bounce(ui, trigger_id, 1.0, 0.97);
+    let pill = row()
+        .id(trigger_id)
+        .h(36.0)
+        .px(14.0)
+        .gap(6.0)
+        .radius(18.0)
+        .align_center()
+        .no_shrink()
+        .bg(crate::theme::SURFACE.lerp(SURFACE_HOVER, if *open { 1.0 } else { lit }))
+        .stroke(1.0, if *open { crate::theme::BORDER_GLASS } else { BORDER_SUBTLE })
+        .scale(press)
+        .child(text(label, bold(12.5, TEXT)))
+        .child(icon("chevron", 11.0, TEXT_SECONDARY));
+
+    let menu = if *open {
+        let mut col_menu = crate::ui::col()
+            .absolute(Some(42.0), None, None, Some(0.0))
+            .w(168.0)
+            .p(5.0)
+            .gap(2.0)
+            .radius(14.0)
+            .bg(crate::theme::PANEL)
+            .stroke(1.0, crate::theme::BORDER_GLASS);
+        for (i, opt) in options.iter().enumerate() {
+            let item_id = id_at(prefix, i + 1);
+            let is_on = i == active;
+            let item_lit = hover(ui, item_id);
+            col_menu = col_menu.child(
+                row()
+                    .id(item_id)
+                    .w_full()
+                    .h(34.0)
+                    .px(12.0)
+                    .radius(10.0)
+                    .align_center()
+                    .justify_between()
+                    .bg(if is_on { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(item_lit) })
+                    .child(text(*opt, bold(12.5, if is_on { TEXT } else { TEXT_SECONDARY })))
+                    .child_if(is_on, || icon("check", 12.0, TEXT)),
+            );
+        }
+        Some(col_menu)
+    } else {
+        None
+    };
+
+    let wrap = div().no_shrink().child(pill).child_opt(menu);
+    (wrap, picked)
+}

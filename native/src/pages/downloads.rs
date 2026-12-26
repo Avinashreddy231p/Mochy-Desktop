@@ -10,13 +10,14 @@ use mochy_core::youtube::models::SongItem;
 use std::collections::HashMap;
 
 pub(crate) const DL_FILTERS: [&str; 5] = ["All", "Ready", "Downloading", "Failed", "Missing lyrics"];
-pub(crate) const DL_SORTS: [&str; 5] = ["Recent", "Title", "Artist", "Size", "Quality"];
+pub(crate) const DL_SORTS: [&str; 6] = ["Recent", "Rank", "Title", "Artist", "Size", "Quality"];
 
 #[derive(Default)]
 pub(crate) struct DownloadsUi {
     pub search: String,
     pub filter: usize,
     pub sort: usize,
+    pub sort_open: bool,
     pub expanded_playlist: Option<String>,
     pub delete_armed_playlist: Option<String>,
 }
@@ -46,11 +47,12 @@ pub(crate) fn view<'a>(
     covers: &mut super::Covers<'_>,
     downloads: &[Download],
     playlists: &[DownloadPlaylist],
+    song_stats: Option<&HashMap<String, mochy_core::library::EntityStat>>,
     left: f32,
     right: f32,
     viewport: (f32, f32),
 ) -> (El<'a>, Option<Action>) {
-    let (body, action) = content(state, ui, covers, downloads, playlists, left, right, viewport, true);
+    let (body, action) = content(state, ui, covers, downloads, playlists, song_stats, left, right, viewport, true);
     let page = col()
         .scroll_y(id("downloads-scroll"))
         .w_full()
@@ -69,6 +71,7 @@ pub(crate) fn content<'a>(
     covers: &mut super::Covers<'_>,
     downloads: &[Download],
     playlists: &[DownloadPlaylist],
+    song_stats: Option<&HashMap<String, mochy_core::library::EntityStat>>,
     left: f32,
     right: f32,
     viewport: (f32, f32),
@@ -185,25 +188,12 @@ pub(crate) fn content<'a>(
         );
     }
 
-    // search + filter + sort controls
+    // search + filter + sort dropdown controls
     let search_id = id("downloads-search");
-    let sort_id = id("downloads-sort");
-    let mut sort_label = format!("{}: {}", tr_str("Sort"), tr_str(DL_SORTS[state.sort.min(DL_SORTS.len() - 1)]));
-    if ui.clicked(sort_id) {
-        state.sort = (state.sort + 1) % DL_SORTS.len();
-        sort_label = format!("{}: {}", tr_str("Sort"), tr_str(DL_SORTS[state.sort]));
+    let (sort_btn, picked_sort) = crate::widgets::sort_dropdown(ui, "downloads-sort", &DL_SORTS, state.sort, &mut state.sort_open);
+    if let Some(idx) = picked_sort {
+        state.sort = idx;
     }
-    let sort_glow = hover(ui, sort_id);
-    let sort_btn = row()
-        .id(sort_id)
-        .center()
-        .h(36.0)
-        .px(14.0)
-        .radius(18.0)
-        .no_shrink()
-        .bg(SURFACE.lerp(SURFACE_HOVER, sort_glow))
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(text(sort_label, bold(12.0, TEXT)));
 
     let filter_bar = filter_capsule(ui, "dl-filter", &DL_FILTERS, state.filter);
     for i in 0..DL_FILTERS.len() {
@@ -284,10 +274,19 @@ pub(crate) fn content<'a>(
             return ta.cmp(&tb);
         }
         match state.sort {
-            1 => a.song.title.to_ascii_lowercase().cmp(&b.song.title.to_ascii_lowercase()),
-            2 => a.song.artist_names().to_ascii_lowercase().cmp(&b.song.artist_names().to_ascii_lowercase()),
-            3 => b.file_bytes().cmp(&a.file_bytes()),
-            4 => b.bitrate.unwrap_or(0).cmp(&a.bitrate.unwrap_or(0)).then_with(|| b.sample_rate.unwrap_or(0).cmp(&a.sample_rate.unwrap_or(0))),
+            1 => {
+                let sa = song_stats.and_then(|m| m.get(&a.song.id));
+                let sb = song_stats.and_then(|m| m.get(&b.song.id));
+                let ra = sa.map(|s| s.rank).filter(|&r| r > 0).unwrap_or(usize::MAX);
+                let rb = sb.map(|s| s.rank).filter(|&r| r > 0).unwrap_or(usize::MAX);
+                ra.cmp(&rb)
+                    .then_with(|| sb.map_or(0, |s| s.plays).cmp(&sa.map_or(0, |s| s.plays)))
+                    .then_with(|| sb.map_or(0, |s| s.play_time_ms).cmp(&sa.map_or(0, |s| s.play_time_ms)))
+            }
+            2 => a.song.title.to_ascii_lowercase().cmp(&b.song.title.to_ascii_lowercase()),
+            3 => a.song.artist_names().to_ascii_lowercase().cmp(&b.song.artist_names().to_ascii_lowercase()),
+            4 => b.file_bytes().cmp(&a.file_bytes()),
+            5 => b.bitrate.unwrap_or(0).cmp(&a.bitrate.unwrap_or(0)).then_with(|| b.sample_rate.unwrap_or(0).cmp(&a.sample_rate.unwrap_or(0))),
             _ => b.downloaded_at.unwrap_or(0).cmp(&a.downloaded_at.unwrap_or(0)),
         }
     });

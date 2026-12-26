@@ -70,7 +70,7 @@ pub enum LibraryAction {
 
 // the chips along the top, the phone's library tabs
 pub const FILTERS: [&str; 6] = ["All", "Playlists", "Liked", "History", "From devices", "Downloads"];
-const SONG_SORTS: [&str; 5] = ["Default", "Title", "Artist", "Duration", "Reverse"];
+const SONG_SORTS: [&str; 6] = ["Default", "Rank", "Title", "Artist", "Duration", "Reverse"];
 
 #[derive(Default)]
 pub struct LibraryPage {
@@ -81,6 +81,7 @@ pub struct LibraryPage {
     picker: Option<String>,
     filter: usize,
     song_sort: usize,
+    sort_open: bool,
     song_search: String,
     // a delete waiting for its second press
     delete_armed: Option<String>,
@@ -188,9 +189,15 @@ impl LibraryPage {
         if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
         }
-        let sort_click_id = id("lib-songs-sort");
-        if ui.clicked(sort_click_id) {
-            self.song_sort = (self.song_sort + 1) % SONG_SORTS.len();
+        let (sort_dropdown_el, picked_sort) = if self.filter == 2 || self.filter == 3 {
+            let (el, picked) = crate::widgets::sort_dropdown(ui, "lib-songs-sort", &SONG_SORTS, self.song_sort, &mut self.sort_open);
+            (Some(el), picked)
+        } else {
+            self.sort_open = false;
+            (None, None)
+        };
+        if let Some(idx) = picked_sort {
+            self.song_sort = idx;
         }
         let sort_idx = self.song_sort;
         let search_el = if self.filter == 2 || self.filter == 3 {
@@ -283,9 +290,9 @@ impl LibraryPage {
                 page = page.child(tiles);
             }
             2 => {
-                let items = filter_and_sort(&snap.liked_songs, &search_query, sort_idx);
+                let items = filter_and_sort(&snap.liked_songs, &search_query, sort_idx, &snap.song_stats);
                 if !snap.liked_songs.is_empty() {
-                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-liked", &items, sort_idx);
+                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-liked", &items, sort_dropdown_el);
                     if play_clicked && !items.is_empty() {
                         action = LibraryAction::Play(items.clone(), 0);
                     } else if shuffle_clicked && !items.is_empty() {
@@ -302,9 +309,9 @@ impl LibraryPage {
                 }
             }
             3 => {
-                let items = filter_and_sort(&snap.recent_songs, &search_query, sort_idx);
+                let items = filter_and_sort(&snap.recent_songs, &search_query, sort_idx, &snap.song_stats);
                 if !snap.recent_songs.is_empty() {
-                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-history", &items, sort_idx);
+                    let (bar, play_clicked, shuffle_clicked) = play_actions_row(ui, "lib-history", &items, sort_dropdown_el);
                     if play_clicked && !items.is_empty() {
                         action = LibraryAction::Play(items.clone(), 0);
                     } else if shuffle_clicked && !items.is_empty() {
@@ -338,6 +345,7 @@ impl LibraryPage {
                     covers,
                     dl_rows,
                     dl_playlists,
+                    Some(&snap.song_stats),
                     frame.content_x,
                     frame.gutter,
                     (frame.width, 900.0),
@@ -370,7 +378,12 @@ impl LibraryPage {
     }
 }
 
-fn filter_and_sort(songs: &[SongItem], query: &str, sort_idx: usize) -> Vec<SongItem> {
+fn filter_and_sort(
+    songs: &[SongItem],
+    query: &str,
+    sort_idx: usize,
+    song_stats: &std::collections::HashMap<String, mochy_core::library::EntityStat>,
+) -> Vec<SongItem> {
     let mut out: Vec<SongItem> = if query.is_empty() {
         songs.to_vec()
     } else {
@@ -385,10 +398,20 @@ fn filter_and_sort(songs: &[SongItem], query: &str, sort_idx: usize) -> Vec<Song
             .collect()
     };
     match sort_idx {
-        1 => out.sort_by(|a, b| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase())),
-        2 => out.sort_by(|a, b| a.artist_names().to_ascii_lowercase().cmp(&b.artist_names().to_ascii_lowercase())),
-        3 => out.sort_by(|a, b| b.duration.unwrap_or(0).cmp(&a.duration.unwrap_or(0))),
-        4 => out.reverse(),
+        // Rank: lowest positive rank first, then most plays, then most listening time
+        1 => out.sort_by(|a, b| {
+            let sa = song_stats.get(&a.id);
+            let sb = song_stats.get(&b.id);
+            let ra = sa.map(|s| s.rank).filter(|&r| r > 0).unwrap_or(usize::MAX);
+            let rb = sb.map(|s| s.rank).filter(|&r| r > 0).unwrap_or(usize::MAX);
+            ra.cmp(&rb)
+                .then_with(|| sb.map_or(0, |s| s.plays).cmp(&sa.map_or(0, |s| s.plays)))
+                .then_with(|| sb.map_or(0, |s| s.play_time_ms).cmp(&sa.map_or(0, |s| s.play_time_ms)))
+        }),
+        2 => out.sort_by(|a, b| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase())),
+        3 => out.sort_by(|a, b| a.artist_names().to_ascii_lowercase().cmp(&b.artist_names().to_ascii_lowercase())),
+        4 => out.sort_by(|a, b| b.duration.unwrap_or(0).cmp(&a.duration.unwrap_or(0))),
+        5 => out.reverse(),
         _ => {}
     }
     out
@@ -408,17 +431,15 @@ fn total_time_label(songs: &[SongItem]) -> String {
     }
 }
 
-fn play_actions_row<'a>(ui: &mut Ui, prefix: &str, songs: &[SongItem], sort_idx: usize) -> (El<'a>, bool, bool) {
+fn play_actions_row<'a>(ui: &mut Ui, prefix: &str, songs: &[SongItem], sort_dropdown: Option<El<'a>>) -> (El<'a>, bool, bool) {
     let play_id = id(&format!("{prefix}-play"));
     let shuffle_id = id(&format!("{prefix}-shuffle"));
-    let sort_id = id("lib-songs-sort");
     let play_clicked = ui.clicked(play_id);
     let shuffle_clicked = ui.clicked(shuffle_id);
     let p_glow = hover(ui, play_id);
     let p_press = bounce(ui, play_id, 1.0, 0.96);
     let s_glow = hover(ui, shuffle_id);
     let s_press = bounce(ui, shuffle_id, 1.0, 0.96);
-    let sort_glow = hover(ui, sort_id);
     let play_btn = row()
         .id(play_id)
         .h(38.0)
@@ -444,17 +465,6 @@ fn play_actions_row<'a>(ui: &mut Ui, prefix: &str, songs: &[SongItem], sort_idx:
         .scale(s_press)
         .child(icon("shuffle", 13.0, TEXT))
         .child(text("Shuffle", bold(13.0, TEXT)));
-    let sort_label = format!("{}: {}", crate::i18n::tr_str("Sort"), crate::i18n::tr_str(SONG_SORTS[sort_idx.min(SONG_SORTS.len() - 1)]));
-    let sort_btn = row()
-        .id(sort_id)
-        .h(38.0)
-        .px(14.0)
-        .radius(19.0)
-        .align_center()
-        .no_shrink()
-        .bg(SURFACE.lerp(SURFACE_HOVER, sort_glow))
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(text(sort_label, bold(12.5, TEXT)));
     let time = total_time_label(songs);
     let summary = if time.is_empty() {
         song_count(songs.len())
@@ -469,7 +479,7 @@ fn play_actions_row<'a>(ui: &mut Ui, prefix: &str, songs: &[SongItem], sort_idx:
         .margin(18.0, 0.0, 12.0, 0.0)
         .child(play_btn)
         .child(shuffle_btn)
-        .child(sort_btn)
+        .child_opt(sort_dropdown)
         .child(text(summary, font(12.5, TEXT_TERTIARY)));
     (bar, play_clicked, shuffle_clicked)
 }

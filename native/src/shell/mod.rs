@@ -2179,7 +2179,8 @@ impl Shell {
                 let entries = self.backend.downloads.rows();
                 let playlists = self.backend.downloads.playlists();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scene.scale());
-                let (view, action) = crate::pages::downloads::view(&mut self.downloads_ui, ui, &mut covers, &entries, &playlists, content_x, m.gutter, (m.width, m.height));
+                let song_stats = self.library.snapshot().map(|s| &s.song_stats);
+                let (view, action) = crate::pages::downloads::view(&mut self.downloads_ui, ui, &mut covers, &entries, &playlists, song_stats, content_x, m.gutter, (m.width, m.height));
                 ui.render(scene, text, view, main);
                 if let Some(act) = action {
                     self.handle_downloads_action(act);
