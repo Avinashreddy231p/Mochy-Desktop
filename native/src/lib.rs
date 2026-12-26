@@ -320,6 +320,7 @@ struct MiniPlayerWindow {
     config: wgpu::SurfaceConfiguration,
     ui: ui::Ui,
     mode: shell::mini_player::MiniMode,
+    show_queue: bool,
     pinned: bool,
     docked_notch: bool,
     notch_expanded: bool,
@@ -336,6 +337,7 @@ struct MiniPlayerWindow {
     last_scale: f32,
     last_rgn: Option<(i32, i32, bool, bool, i32, i32)>,
     last_win_style: Option<(u8, bool, bool)>,
+    edge: Option<ResizeDirection>,
     lyric_motion: shell::mini_player::LyricMotion,
     last_frame: Instant,
     dirty: bool,
@@ -1445,6 +1447,7 @@ impl Running {
             config,
             ui: ui::Ui::default(),
             mode,
+            show_queue: false,
             pinned: prefs.pinned,
             docked_notch,
             notch_expanded: false,
@@ -1460,6 +1463,7 @@ impl Running {
             last_scale: sz,
             last_rgn: None,
             last_win_style: None,
+            edge: None,
             lyric_motion: shell::mini_player::LyricMotion::default(),
             last_frame: Instant::now(),
             dirty: true,
@@ -1520,18 +1524,50 @@ impl Running {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let sz = shell::mini_player::size_scale(&self.shell);
-                let (x, y) = ((position.x / scale) as f32 / sz, (position.y / scale) as f32 / sz);
+                let (lx, ly) = ((position.x / scale) as f32, (position.y / scale) as f32);
+                let (x, y) = (lx / sz, ly / sz);
                 mini.ui.input.moved(x, y);
                 if mini.docked_notch {
+                    if mini.edge.take().is_some() {
+                        mini.window.set_cursor(CursorIcon::Default);
+                    }
                     mini.notch_leave_at = None;
                     if shell::mini_player::hover_expand(&self.shell) && !mini.notch_expanded {
                         mini.notch_expanded = true;
+                    }
+                } else {
+                    let inner = mini.window.inner_size();
+                    let (w, h) = (inner.width as f32 / scale as f32, inner.height as f32 / scale as f32);
+                    let edge = match (lx < RESIZE_EDGE, lx > w - RESIZE_EDGE, ly < RESIZE_EDGE, ly > h - RESIZE_EDGE) {
+                        (true, _, true, _) => Some(ResizeDirection::NorthWest),
+                        (_, true, true, _) => Some(ResizeDirection::NorthEast),
+                        (true, _, _, true) => Some(ResizeDirection::SouthWest),
+                        (_, true, _, true) => Some(ResizeDirection::SouthEast),
+                        (true, ..) => Some(ResizeDirection::West),
+                        (_, true, ..) => Some(ResizeDirection::East),
+                        (_, _, true, _) => Some(ResizeDirection::North),
+                        (.., true) => Some(ResizeDirection::South),
+                        _ => None,
+                    };
+                    if edge != mini.edge {
+                        mini.edge = edge;
+                        let cursor = match edge {
+                            Some(ResizeDirection::West | ResizeDirection::East) => CursorIcon::EwResize,
+                            Some(ResizeDirection::North | ResizeDirection::South) => CursorIcon::NsResize,
+                            Some(ResizeDirection::NorthWest | ResizeDirection::SouthEast) => CursorIcon::NwseResize,
+                            Some(ResizeDirection::NorthEast | ResizeDirection::SouthWest) => CursorIcon::NeswResize,
+                            None => CursorIcon::Default,
+                        };
+                        mini.window.set_cursor(cursor);
                     }
                 }
                 mini.dirty = true;
             }
             WindowEvent::CursorLeft { .. } => {
                 mini.ui.input.left();
+                if mini.edge.take().is_some() {
+                    mini.window.set_cursor(CursorIcon::Default);
+                }
                 if mini.docked_notch && mini.notch_expanded && !mini.ui.dragging(ui::id("mini-seek")) {
                     let at = Instant::now();
                     mini.notch_leave_at = Some(at);
@@ -1541,6 +1577,12 @@ impl Running {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let down = state == ElementState::Pressed;
+                if down && !mini.docked_notch {
+                    if let Some(edge) = mini.edge {
+                        let _ = mini.window.drag_resize_window(edge);
+                        return;
+                    }
+                }
                 // when hover auto-expand is off, clicking the collapsed notch expands it
                 if down && mini.docked_notch && !mini.notch_expanded && !shell::mini_player::hover_expand(&self.shell) {
                     mini.notch_expanded = true;
@@ -1698,6 +1740,7 @@ impl Running {
             &mut self.scene,
             &mut self.text,
             mini.mode,
+            mini.show_queue,
             mini.pinned,
             mini.docked_notch,
             mini.morph,
@@ -1733,6 +1776,10 @@ impl Running {
                 }
                 return;
             }
+            shell::mini_player::MiniAction::OpenDetails => {
+                self.raise_window(event_loop, None);
+                self.dirty = true;
+            }
             shell::mini_player::MiniAction::ToggleMode => {
                 if let Some(m) = self.mini.as_mut() {
                     m.mode = m.mode.toggled();
@@ -1748,6 +1795,12 @@ impl Running {
                         let _ = m.window.request_inner_size(LogicalSize::new(w, h));
                     }
                     m.save_prefs();
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::TogglePanel => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.show_queue = !m.show_queue;
                     m.dirty = true;
                 }
             }

@@ -1843,7 +1843,7 @@ fn mini_player_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> 
         "Notch max width",
         "How wide the collapsed notch can grow for long lines",
         "miniNotchMaxW",
-        &[("compact", "300 px"), ("normal", "440 px"), ("wide", "600 px")],
+        &[("compact", "360 px"), ("normal", "560 px"), ("wide", "780 px")],
         &cur_maxw,
     );
 

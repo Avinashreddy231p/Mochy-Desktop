@@ -234,9 +234,9 @@ pub(crate) fn mini_karaoke(settings: &AppSettings) -> bool {
 
 pub(crate) fn mini_notch_max_w(settings: &AppSettings) -> f32 {
     match pref_str(settings, &["appearance", "miniNotchMaxW"], "normal") {
-        "compact" => 300.0,
-        "wide" => 600.0,
-        _ => 440.0,
+        "compact" => 360.0,
+        "wide" => 780.0,
+        _ => 560.0,
     }
 }
 

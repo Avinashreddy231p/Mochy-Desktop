@@ -9,10 +9,10 @@ use crate::ui::{col, div, icon, id, id_at, image, row, text_raw, Curve, El, Id, 
 use crate::widgets::{bounce, hover};
 use std::time::Duration;
 
-pub const LYRICS_W: f32 = 548.0;
-pub const LYRICS_H: f32 = 256.0;
-pub const LYRICS_MIN_W: f32 = 420.0;
-pub const LYRICS_MIN_H: f32 = 212.0;
+pub const LYRICS_W: f32 = 500.0;
+pub const LYRICS_H: f32 = 240.0;
+pub const LYRICS_MIN_W: f32 = 340.0;
+pub const LYRICS_MIN_H: f32 = 192.0;
 
 pub const COMPACT_W: f32 = 248.0;
 pub const COMPACT_H: f32 = 304.0;
@@ -107,6 +107,37 @@ impl MiniPrefs {
     }
 }
 
+// estimates rendered pixel width for Latin, Indic (Telugu/Hindi/etc.), CJK, and wide Unicode scripts
+fn estimate_lyric_px(text: &str, font_size: f32) -> f32 {
+    let mut ems = 0.0f32;
+    for ch in text.chars() {
+        ems += match ch {
+            ' ' => 0.34,
+            'i' | 'l' | 'I' | '!' | '.' | ',' | '\'' | ':' | ';' | '|' => 0.36,
+            'm' | 'w' | 'M' | 'W' => 0.88,
+            c if c.is_ascii_uppercase() => 0.72,
+            c if c.is_ascii() => 0.56,
+            // Telugu, Devanagari, Tamil, Kannada, Malayalam, Bengali, Gurmukhi, Gujarati, Oriya
+            '\u{0900}'..='\u{0D7F}' => 0.92,
+            // CJK & Hangul
+            '\u{3000}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}' => 1.05,
+            _ => 0.78,
+        };
+    }
+    ems * font_size
+}
+
+fn notch_font_size(text: &str) -> f32 {
+    let w = estimate_lyric_px(text, 12.5);
+    if w > 480.0 {
+        11.0
+    } else if w > 380.0 {
+        11.8
+    } else {
+        12.5
+    }
+}
+
 // computes the ideal collapsed notch width (including the outer concave ears when enabled) from the active lyric line
 pub fn desired_notch_width(shell: &Shell) -> f32 {
     let ears = notch_ears(shell);
@@ -136,9 +167,9 @@ pub fn desired_notch_width(shell: &Shell) -> f32 {
                 None => "Nothing playing".to_string(),
             })
     };
-    // approximate text width at 12.5px bold + cover/eq/padding + optional concave ears
-    let char_count = text.chars().count() as f32;
-    let body_w = (char_count * 7.2 + 96.0).clamp(NOTCH_MIN_W, max_w);
+    let font_sz = notch_font_size(&text);
+    // cover (22) + eq (20) + horizontal padding (24) + gaps (20) + generous safety margin (32)
+    let body_w = (estimate_lyric_px(&text, font_sz) + 118.0).clamp(NOTCH_MIN_W, max_w);
     if ears { body_w + EAR_R * 2.0 } else { body_w }
 }
 
@@ -273,7 +304,9 @@ pub enum MiniAction {
     None,
     Close,
     ExpandToMain,
+    OpenDetails,
     ToggleMode,
+    TogglePanel,
     TogglePin,
     ToggleNotch,
 }
@@ -291,6 +324,7 @@ pub fn draw(
     scene: &mut Scene,
     text_system: &mut TextSystem,
     mode: MiniMode,
+    show_queue: bool,
     pinned: bool,
     docked_notch: bool,
     morph: f32,
@@ -379,7 +413,7 @@ pub fn draw(
         let top_bar = top_bar(ui, pinned, docked_notch);
         let body_h = (h - TOP_BAR_H).max(120.0);
         let body = match mode {
-            MiniMode::Lyrics => lyrics_bento(shell, ui, inner_w, body_h, &url, scale, anim, lyric_motion, time),
+            MiniMode::Lyrics => lyrics_bento(shell, ui, inner_w, body_h, &url, scale, anim, show_queue, lyric_motion, time),
             MiniMode::Compact => compact_bento(shell, ui, inner_w, body_h, &url, scale, anim),
         };
         let content_offset_y = if docked_notch { -8.0 * (1.0 - bento_alpha) } else { 0.0 };
@@ -492,12 +526,13 @@ fn draw_notch_content<'a>(
                     if lyric_motion.prev_text.is_empty() {
                         lyric_motion.prev_text = prev_copy;
                     }
+                    let fs = notch_font_size(&txt);
                     let active_child = if karaoke_on {
-                        karaoke_line(line, next_t, shell.position(), 12.5, true, true)
+                        karaoke_line(line, next_t, shell.position(), fs, true, true)
                     } else {
-                        text_raw(txt.clone(), bold(12.5, Color::WHITE).lines(1).align(Align::Center))
+                        text_raw(txt.clone(), bold(fs, Color::WHITE).lines(1).align(Align::Center))
                     };
-                    let mut stack = div().w_full().h(20.0).clip();
+                    let mut stack = div().w_full().h(22.0).clip();
                     if let Some(prev) = prev_opt {
                         if prev != txt {
                             stack = stack.child(
@@ -569,8 +604,23 @@ fn handle_clicks(shell: &mut Shell, ui: &Ui, time: f32) -> MiniAction {
     if ui.clicked(id("mini-expand")) {
         return MiniAction::ExpandToMain;
     }
+    if ui.clicked(id("mini-song-info")) {
+        if let Some(song) = shell.current.clone() {
+            super::sheet::open_song_with_details(shell, song, id("pill-chip"), None);
+            return MiniAction::OpenDetails;
+        }
+    }
     if ui.clicked(id("mini-mode")) {
         return MiniAction::ToggleMode;
+    }
+    if ui.clicked(id("mini-panel-toggle")) {
+        return MiniAction::TogglePanel;
+    }
+    if ui.clicked(id("mini-shuffle")) {
+        shell.set_shuffle(!shell.shuffle);
+    }
+    if ui.clicked(id("mini-repeat")) {
+        shell.toggle_repeat();
     }
     if ui.clicked(id("mini-pin")) {
         return MiniAction::TogglePin;
@@ -603,6 +653,37 @@ fn handle_clicks(shell: &mut Shell, ui: &Ui, time: f32) -> MiniAction {
     if scroll_y.abs() > 0.01 && (ui.pointer_in(id("mini-art")) || ui.pointer_in(id("mini-mute"))) {
         let delta = (-scroll_y / 48.0 * 0.05).clamp(-0.15, 0.15);
         shell.adjust_volume(delta, time);
+    }
+    // queue row actions (play, play next, move up, move down, remove)
+    let q_len = shell.queue.len();
+    for i in 0..q_len {
+        if ui.clicked(id_at("mini-q-up", i)) && i > 0 {
+            shell.move_in_queue(i, i - 1);
+            break;
+        }
+        if ui.clicked(id_at("mini-q-down", i)) && i + 1 < q_len {
+            shell.move_in_queue(i, i + 1);
+            break;
+        }
+        if ui.clicked(id_at("mini-q-next", i)) {
+            let target = if i > shell.index {
+                (shell.index + 1).min(q_len.saturating_sub(1))
+            } else {
+                shell.index.min(q_len.saturating_sub(1))
+            };
+            if i != target {
+                shell.move_in_queue(i, target);
+            }
+            break;
+        }
+        if ui.clicked(id_at("mini-q-rm", i)) {
+            shell.remove_from_queue(i);
+            break;
+        }
+        if ui.clicked(id_at("mini-q-row", i)) {
+            shell.play_queued(i);
+            break;
+        }
     }
     // click any synced lyric line in the mini player to seek there
     if let LyricsState::Found(found) = &shell.lyrics {
@@ -714,49 +795,357 @@ fn top_bar<'a>(ui: &mut Ui, pinned: bool, docked_notch: bool) -> El<'a> {
 fn lyrics_bento<'a>(
     shell: &mut Shell,
     ui: &mut Ui,
-    w: f32,
+    _w: f32,
     body_h: f32,
     url: &str,
     scale: f32,
     anim: bool,
+    show_queue: bool,
     lyric_motion: &mut LyricMotion,
     time: f32,
 ) -> El<'a> {
-    let inner_h = (body_h - PAD * 2.0).max(100.0);
-    let seek_h = 40.0;
-    let art_size = (inner_h - seek_h - GAP).clamp(112.0, 186.0);
-    let left_col_w = art_size.min((w * 0.40).max(124.0));
+    // 1. Unified top deck combining Cover/Title/Controls + Seekbar
+    // 2. Swappable main bento card below: Synced Lyrics <-> Interactive Queue
+    let deck = unified_player_deck(shell, ui, url, scale, anim, show_queue);
+    let main_card = if show_queue {
+        queue_tile(shell, ui, scale)
+    } else {
+        lyrics_tile(shell, ui, body_h, lyric_motion, time)
+    };
 
-    let art = artwork_tile(shell, ui, url, left_col_w, art_size, scale, anim, MiniMode::Lyrics);
-    let seek = seek_tile(shell, ui, true);
-
-    let left_col = col()
-        .w(left_col_w)
-        .h_full()
-        .no_shrink()
-        .gap(GAP)
-        .child(art)
-        .child(seek);
-
-    let info = info_tile(shell);
-    let lyrics_card = lyrics_tile(shell, ui, lyric_motion, time);
-
-    let right_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .gap(GAP)
-        .child(info)
-        .child(lyrics_card);
-
-    row()
+    col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .pad(PAD, PAD, PAD, PAD)
         .gap(GAP)
-        .child(left_col)
-        .child(right_col)
+        .child(deck)
+        .child(main_card)
+}
+
+fn unified_player_deck<'a>(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    url: &str,
+    scale: f32,
+    anim: bool,
+    show_queue: bool,
+) -> El<'a> {
+    let song = shell.current.clone();
+    let (title, subtitle) = match &song {
+        Some(s) => {
+            let artists = s.artist_names();
+            let sub = match &s.album {
+                Some(a) if !a.name.is_empty() && !artists.is_empty() => format!("{artists} • {}", a.name),
+                Some(a) if !a.name.is_empty() => a.name.clone(),
+                _ => artists,
+            };
+            (s.title.clone(), sub)
+        }
+        None => (
+            crate::i18n::tr_str("Nothing playing").to_string(),
+            crate::i18n::tr_str("Pick a song in Mochy").to_string(),
+        ),
+    };
+
+    let cover = cover_fade::cover(ui, id("mini-cover"), url, anim, |u| {
+        shell.images.get(&shell.backend, u, 42.0, 42.0, scale)
+    });
+    let corner = shell.theme.cover_corner(8.0, 12.0);
+    let art_img = cover.stack(
+        40.0,
+        40.0,
+        corner,
+        row()
+            .radius(corner)
+            .center()
+            .bg(Color::rgba(255.0 / 255.0, 255.0 / 255.0, 255.0 / 255.0, 0.06))
+            .child(icon("music", 15.0, TEXT_SECONDARY)),
+    );
+
+    let info_id = id("mini-song-info");
+    let info_lit = hover(ui, info_id);
+    let info_press = bounce(ui, info_id, 1.0, 0.98);
+    let song_chip = row()
+        .id(info_id)
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(9.0)
+        .pad(2.0, 6.0, 2.0, 2.0)
+        .radius(9.0)
+        .align_center()
+        .bg(Color::WHITE.with_alpha(0.07 * info_lit))
+        .scale(info_press)
+        .child(div().size(40.0, 40.0).no_shrink().radius(corner).clip().child(art_img))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text_raw(title, bold(13.5, TEXT).lines(1)))
+                .child(text_raw(subtitle, font(11.0, TEXT_SECONDARY).lines(1))),
+        );
+
+    let playing = shell.playing();
+    let prev_btn = mini_icon_btn(ui, id("mini-prev"), 27.0, |ui, me| {
+        skip_glyph(ui, me, true, ui.clicked(me), (13.0, 10.0), Color::WHITE.with_alpha(0.88))
+    });
+    let play_id = id("mini-play");
+    let play_lit = hover(ui, play_id);
+    let play_press = bounce(ui, play_id, 1.0, 0.90);
+    let play_btn = row()
+        .id(play_id)
+        .size(34.0, 34.0)
+        .radius(17.0)
+        .no_shrink()
+        .center()
+        .bg(Color::WHITE.with_alpha(0.92 + 0.08 * play_lit))
+        .scale(play_press)
+        .child(play_glyph(ui, play_id, playing, (13.0, 15.0), Color::hex(0x111114)));
+    let next_btn = mini_icon_btn(ui, id("mini-next"), 27.0, |ui, me| {
+        skip_glyph(ui, me, false, ui.clicked(me), (13.0, 10.0), Color::WHITE.with_alpha(0.88))
+    });
+
+    let liked = shell.current_liked();
+    let like_btn = mini_icon_btn(ui, id("mini-like"), 26.0, |_ui, _me| {
+        icon(
+            if liked { "heartFilled" } else { "heart" },
+            13.0,
+            if liked { ACCENT } else { Color::WHITE.with_alpha(0.75) },
+        )
+    });
+
+    let muted = shell.shown_volume() <= 0.001;
+    let mute_btn = mini_icon_btn(ui, id("mini-mute"), 26.0, |_ui, _me| {
+        icon(
+            if muted { "mute" } else { "volume" },
+            13.0,
+            if muted { ACCENT } else { Color::WHITE.with_alpha(0.75) },
+        )
+    });
+
+    // swaps between Lyrics and Queue (replaces the old disc/album button)
+    let panel_id = id("mini-panel-toggle");
+    let panel_lit = hover(ui, panel_id);
+    let panel_press = bounce(ui, panel_id, 1.0, 0.88);
+    let panel_btn = row()
+        .id(panel_id)
+        .size(27.0, 27.0)
+        .radius(13.5)
+        .no_shrink()
+        .center()
+        .bg(if show_queue {
+            ACCENT.with_alpha(0.20 + 0.08 * panel_lit)
+        } else {
+            Color::WHITE.with_alpha(0.08 * panel_lit)
+        })
+        .scale(panel_press)
+        .child(icon(
+            if show_queue { "lyrics" } else { "queue" },
+            13.5,
+            if show_queue { ACCENT } else { Color::WHITE.with_alpha(0.82) },
+        ));
+
+    bento_card()
+        .w_full()
+        .no_shrink()
+        .pad(7.0, 10.0, 6.0, 8.0)
+        .gap(5.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .align_center()
+                .child(song_chip)
+                .child(
+                    row()
+                        .no_shrink()
+                        .gap(3.0)
+                        .align_center()
+                        .child(like_btn)
+                        .child(prev_btn)
+                        .child(play_btn)
+                        .child(next_btn)
+                        .child(mute_btn)
+                        .child(panel_btn),
+                ),
+        )
+        .child(seek_bar_with_times(shell, ui))
+}
+
+fn queue_tile<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
+    let q_len = shell.queue.len();
+    let cur_idx = shell.index;
+    let shuffle_on = shell.shuffle;
+    let repeat_mode = shell.repeat;
+
+    let shuffle_btn = mini_icon_btn(ui, id("mini-shuffle"), 22.0, |_ui, _me| {
+        icon("shuffle", 11.5, if shuffle_on { ACCENT } else { Color::WHITE.with_alpha(0.55) })
+    });
+    let repeat_icon = if repeat_mode == 1 { "repeatOne" } else { "repeat" };
+    let repeat_btn = mini_icon_btn(ui, id("mini-repeat"), 22.0, |_ui, _me| {
+        icon(repeat_icon, 11.5, if repeat_mode != 0 { ACCENT } else { Color::WHITE.with_alpha(0.55) })
+    });
+
+    let header = row()
+        .w_full()
+        .no_shrink()
+        .px(10.0)
+        .py(5.0)
+        .align_center()
+        .justify_between()
+        .child(
+            row()
+                .gap(6.0)
+                .align_center()
+                .child(text_raw("Up next".to_string(), bold(11.5, TEXT_SECONDARY).lines(1)))
+                .child(text_raw(format!("{q_len}"), font(11.0, TEXT_TERTIARY).lines(1))),
+        )
+        .child(row().gap(4.0).align_center().child(shuffle_btn).child(repeat_btn));
+
+    let list: El<'a> = if q_len == 0 {
+        row()
+            .w_full()
+            .grow(1.0)
+            .center()
+            .gap(6.0)
+            .child(icon("queue", 13.0, TEXT_TERTIARY))
+            .child(text_raw(crate::i18n::tr_str("Queue is empty").to_string(), font(12.5, TEXT_TERTIARY).lines(1)))
+    } else {
+        let mut items = col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .px(6.0)
+            .pad(0.0, 6.0, 6.0, 6.0)
+            .gap(2.0)
+            .scroll_y(id("mini-queue-scroll"));
+
+        for i in 0..q_len {
+            let song = shell.queue[i].clone();
+            let is_cur = i == cur_idx;
+            let row_id = id_at("mini-q-row", i);
+            let hovered = ui.pointer_in(row_id);
+            let lit = hover(ui, row_id);
+
+            let thumb_url = shell.backend.downloads.song_cover(&song);
+            let thumb_img = shell.images.get(&shell.backend, &thumb_url, 28.0, 28.0, scale);
+            let thumb = if let Some(img) = thumb_img {
+                div().size(28.0, 28.0).no_shrink().radius(6.0).clip().child(image(img).size(28.0, 28.0))
+            } else {
+                row()
+                    .size(28.0, 28.0)
+                    .no_shrink()
+                    .radius(6.0)
+                    .center()
+                    .bg(Color::WHITE.with_alpha(0.07))
+                    .child(icon("music", 12.0, TEXT_TERTIARY))
+            };
+
+            let title_col = if is_cur { ACCENT } else { TEXT };
+            let mut actions = row().no_shrink().gap(2.0).align_center();
+            if hovered {
+                if !is_cur && i != cur_idx + 1 {
+                    actions = actions.child(q_action_btn(ui, id_at("mini-q-next", i), "playlistPlay", Color::WHITE.with_alpha(0.85)));
+                }
+                if i > 0 {
+                    actions = actions.child(q_text_btn(ui, id_at("mini-q-up", i), "↑", Color::WHITE.with_alpha(0.80)));
+                }
+                if i + 1 < q_len {
+                    actions = actions.child(q_text_btn(ui, id_at("mini-q-down", i), "↓", Color::WHITE.with_alpha(0.80)));
+                }
+                actions = actions.child(q_action_btn(ui, id_at("mini-q-rm", i), "winClose", CLOSE_RED.with_alpha(0.90)));
+            }
+
+            let entry = row()
+                .id(row_id)
+                .w_full()
+                .no_shrink()
+                .pad(4.0, 6.0, 4.0, 6.0)
+                .radius(8.0)
+                .gap(8.0)
+                .align_center()
+                .bg(if is_cur {
+                    ACCENT.with_alpha(0.14 + 0.06 * lit)
+                } else {
+                    Color::WHITE.with_alpha(0.07 * lit)
+                })
+                .child(thumb)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(text_raw(song.title.clone(), bold(12.0, title_col).lines(1)))
+                        .child(text_raw(song.artist_names(), font(10.5, TEXT_SECONDARY).lines(1))),
+                )
+                .child(actions);
+
+            items = items.child(entry);
+        }
+        items
+    };
+
+    bento_card()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .clip()
+        .child(header)
+        .child(
+            div()
+                .w_full()
+                .no_shrink()
+                .h(1.0)
+                .bg(Color::WHITE.with_alpha(0.06)),
+        )
+        .child(list)
+}
+
+fn q_action_btn<'a>(ui: &mut Ui, me: Id, glyph: &'static str, tint: Color) -> El<'a> {
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.86);
+    row()
+        .id(me)
+        .size(20.0, 20.0)
+        .radius(6.0)
+        .no_shrink()
+        .center()
+        .bg(Color::WHITE.with_alpha(0.12 * lit))
+        .scale(press)
+        .child(icon(glyph, 10.5, tint))
+}
+
+fn q_text_btn<'a>(ui: &mut Ui, me: Id, label: &'static str, tint: Color) -> El<'a> {
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.86);
+    row()
+        .id(me)
+        .size(20.0, 20.0)
+        .radius(6.0)
+        .no_shrink()
+        .center()
+        .bg(Color::WHITE.with_alpha(0.12 * lit))
+        .scale(press)
+        .child(text_raw(label.to_string(), bold(11.0, tint).lines(1)))
+}
+
+fn mini_icon_btn<'a, F>(ui: &mut Ui, me: Id, size: f32, glyph: F) -> El<'a>
+where
+    F: FnOnce(&mut Ui, Id) -> El<'a>,
+{
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.88);
+    let child = glyph(ui, me);
+    row()
+        .id(me)
+        .size(size, size)
+        .radius(size * 0.5)
+        .no_shrink()
+        .center()
+        .bg(Color::WHITE.with_alpha(0.08 * lit))
+        .scale(press)
+        .child(child)
 }
 
 fn compact_bento<'a>(
@@ -975,7 +1364,8 @@ fn info_tile<'a>(shell: &Shell) -> El<'a> {
 fn seek_tile<'a>(shell: &Shell, ui: &mut Ui, grow: bool) -> El<'a> {
     let card = bento_card()
         .w_full()
-        .pad(6.0, 10.0, 6.0, 10.0)
+        .no_shrink()
+        .pad(6.0, 10.0, 5.0, 10.0)
         .justify_center()
         .child(seek_bar_with_times(shell, ui));
     if grow { card.grow(1.0).min_h(36.0) } else { card }
@@ -1035,12 +1425,12 @@ fn seek_bar_with_times<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     col().w_full().gap(1.0).child(bar).child(times)
 }
 
-fn lyrics_tile<'a>(shell: &Shell, ui: &mut Ui, lyric_motion: &mut LyricMotion, time: f32) -> El<'a> {
+fn lyrics_tile<'a>(shell: &Shell, ui: &mut Ui, body_h: f32, lyric_motion: &mut LyricMotion, time: f32) -> El<'a> {
     let mut card = bento_card()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pad(8.0, 12.0, 8.0, 12.0)
+        .pad(12.0, 14.0, 12.0, 14.0)
         .justify_center()
         .clip();
 
@@ -1095,8 +1485,9 @@ fn lyrics_tile<'a>(shell: &Shell, ui: &mut Ui, lyric_motion: &mut LyricMotion, t
                     .justify_center()
                     .offset(0.0, 10.0 * (1.0 - slide));
 
-                // show 1 past line, active karaoke line, and upcoming lines
-                for offset in [-1i32, 0, 1, 2] {
+                // fit visible lyric lines cleanly to the available height so no line gets sliced in half
+                let offsets: &[i32] = if body_h >= 245.0 { &[-1, 0, 1, 2] } else { &[-1, 0, 1] };
+                for &offset in offsets {
                     let idx = active as i32 + offset;
                     if idx < 0 || idx >= lines.len() as i32 {
                         continue;
@@ -1140,7 +1531,7 @@ fn lyrics_tile<'a>(shell: &Shell, ui: &mut Ui, lyric_motion: &mut LyricMotion, t
 // draws an active lyric line with smooth word-by-word karaoke fill (or a line-level sweep when word timings aren't present)
 fn karaoke_line<'a>(
     line: &mochy_core::lyrics::models::LyricLine,
-    next_time: Option<f64>,
+    _next_time: Option<f64>,
     pos: f64,
     size: f32,
     is_bold: bool,
@@ -1181,21 +1572,9 @@ fn karaoke_line<'a>(
         return container;
     }
 
-    // fallback: smooth left-to-right karaoke fill across the full line using start/end timestamps
-    let start = line.time;
-    let end = line.end.or(next_time).unwrap_or(start + 3.5).max(start + 0.5);
-    let frac = ((pos - start) / (end - start)).clamp(0.0, 1.0) as f32;
+    // line-synced lyrics without word timings: show the crisp full active line (no misaligned width-clip sweep)
     let txt = line.text.trim().to_string();
-
-    div()
-        .child(text_raw(txt.clone(), make_style(Color::WHITE.with_alpha(0.38))))
-        .child(
-            div()
-                .absolute(Some(0.0), None, Some(0.0), Some(0.0))
-                .w_pct(frac)
-                .clip()
-                .child(text_raw(txt, make_style(Color::WHITE))),
-        )
+    text_raw(txt, make_style(Color::WHITE))
 }
 
 fn bento_card<'a>() -> El<'a> {
