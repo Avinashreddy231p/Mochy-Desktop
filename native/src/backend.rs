@@ -288,7 +288,12 @@ enum Request {
     RetryDownloadLyrics(Option<String>),
     SaveDownloadCovers,
     UngroupDownload(String),
+    DeleteDownloadPlaylist(String),
     RemoveDownload { id: String, cancel: bool },
+    OpenDownloadsFolder(Option<String>),
+    PickDownloadsFolder,
+    SetDownloadsFolder(Option<String>),
+    SaveDevicePlaylistLocal { title: String, cover: Option<String>, songs: Vec<SongItem>, update_id: Option<String> },
     // songs keep failing, so playback's connections and youtube session start over
     Recover,
     Next(String),
@@ -448,6 +453,12 @@ impl Backend {
             crate::i18n::set_choice(settings.prefs.pointer(key).and_then(Value::as_str).unwrap_or("system"));
         }
         let downloads = Arc::new(Downloads::new(&profile_dir));
+        {
+            let s = runtime.block_on(library.get_settings());
+            if let Some(custom) = s.prefs.pointer("/downloads/folder").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                downloads.set_root(Some(PathBuf::from(custom)));
+            }
+        }
         let download_store = downloads.clone();
         std::thread::Builder::new()
             .name("mochy-backend".into())
@@ -639,7 +650,7 @@ impl Backend {
                                 }
                                 Request::Image { key, url, width, height, blur, fit } => {
                                     let _permit = image_gate.acquire_owned().await.ok();
-                                    let pixels = match own_art(&link, &local, &url).await {
+                                    let pixels = match own_art(&link, &local, &downloads, &url).await {
                                         Some(Some(bytes)) => tokio::task::spawn_blocking(move || cover_pixels(&bytes, width, height, blur, false, fit)).await.ok().flatten(),
                                         Some(None) => None,
                                         None => fetch_image(&innertube, url, width, height, blur, fit).await,
@@ -770,7 +781,7 @@ impl Backend {
                                     }
                                     // monochrome (lossless flac) is primary: try up to 4 attempts with feedback before falling back
                                     let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
-                                    let mut result = linked_or_local(&link, &local, &song).await;
+                                    let mut result = linked_or_local(&link, &local, &downloads, &song).await;
                                     if song.source.as_deref() == Some("monochrome") && result.is_none() {
                                         let mono_id = song.id.strip_prefix("mono:").unwrap_or(&song.id).to_string();
                                         let artist = song.artist_names();
@@ -946,6 +957,76 @@ impl Backend {
                                     let result = downloads.update_playlist(&id, None);
                                     wake();
                                     result.err().map(|_| Reply::Toast("Couldn't update downloaded playlists.".into()))
+                                }
+                                Request::DeleteDownloadPlaylist(id) => {
+                                    let target = downloads.playlists().into_iter().find(|p| p.id == id);
+                                    if let Some(playlist) = target {
+                                        for song in &playlist.songs {
+                                            let _ = downloads.cancel_or_delete(&song.id, false);
+                                            let _ = downloads.cancel_or_delete(&song.id, true);
+                                        }
+                                    }
+                                    let result = downloads.update_playlist(&id, None);
+                                    wake();
+                                    match result {
+                                        Ok(()) => Some(Reply::Toast("Deleted downloaded playlist and songs.".into())),
+                                        Err(_) => Some(Reply::Toast("Couldn't delete downloaded playlist.".into())),
+                                    }
+                                }
+                                Request::OpenDownloadsFolder(song_id) => {
+                                    let path = match song_id {
+                                        Some(id) => {
+                                            let dir = downloads.track_dir(&id);
+                                            if dir.exists() { dir } else { downloads.root() }
+                                        }
+                                        None => downloads.root(),
+                                    };
+                                    let _ = std::fs::create_dir_all(&path);
+                                    open_dir(&path);
+                                    None
+                                }
+                                Request::PickDownloadsFolder => {
+                                    if let Some(folder) = crate::system::pick_folder("Choose downloads folder").await {
+                                        let path_str = folder.to_string_lossy().into_owned();
+                                        let mut s = library.get_settings().await;
+                                        s.prefs["downloads"]["folder"] = serde_json::json!(path_str);
+                                        let saved = library.update_settings(s).await?;
+                                        downloads.set_root(Some(folder));
+                                        downloads.load_saved();
+                                        let _ = outgoing.send(Reply::Settings(saved));
+                                        let _ = outgoing.send(Reply::Toast("Downloads folder updated.".into()));
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::SetDownloadsFolder(folder) => {
+                                    downloads.set_root(folder.map(PathBuf::from));
+                                    downloads.load_saved();
+                                    wake();
+                                    Some(Reply::Toast("Downloads folder reset to default.".into()))
+                                }
+                                Request::SaveDevicePlaylistLocal { title, cover, songs, update_id } => {
+                                    let now_ms = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis() as i64)
+                                        .unwrap_or(0);
+                                    let id = update_id.unwrap_or_else(|| format!("local-{now_ms}"));
+                                    let is_new = !library.snapshot().await.playlists.iter().any(|p| p.id == id);
+                                    if is_new {
+                                        library.create_playlist(id.clone(), title.clone(), None, cover).await?;
+                                    }
+                                    let clean: Vec<SongItem> = songs.into_iter().map(downloads::original_song).collect();
+                                    if !clean.is_empty() {
+                                        library.add_all_to_playlist(clean, &id).await?;
+                                    }
+                                    let snap = library.snapshot().await;
+                                    let _ = lib_outgoing.send(LibraryReply::Snapshot(snap));
+                                    wake();
+                                    Some(Reply::Toast(if is_new {
+                                        format!("Saved \u{201c}{title}\u{201d} to your playlists.")
+                                    } else {
+                                        format!("Updated \u{201c}{title}\u{201d}.")
+                                    }))
                                 }
                                 Request::RemoveDownload { id, cancel } => {
                                     let result = downloads.cancel_or_delete(&id, cancel);
@@ -1189,7 +1270,15 @@ impl Backend {
                                     import_user_data(&library, &outgoing, &lib_outgoing, &wake).await;
                                     None
                                 }
-                                Request::LocalTracks => Some(Reply::LocalTracks { tracks: local.all().await, scanning: false }),
+                                Request::LocalTracks => {
+                                    let s = library.get_settings().await;
+                                    let include_dl = s.prefs.pointer("/downloads/includeInLocal").and_then(Value::as_bool).unwrap_or(false);
+                                    let mut tracks = local.all().await;
+                                    if include_dl {
+                                        merge_downloads_into_local(&mut tracks, &downloads);
+                                    }
+                                    Some(Reply::LocalTracks { tracks, scanning: false })
+                                }
                                 Request::PickMusicFolder => {
                                     if let Some(folder) = crate::system::pick_folder("Add a music folder").await {
                                         let path = folder.to_string_lossy().into_owned();
@@ -1610,7 +1699,19 @@ impl Backend {
                                     let song_id = song.id.clone();
                                     let out = outgoing.clone();
                                     let wk = wake.clone();
+                                    if let Some(saved) = downloads.about(&song) {
+                                        let _ = out.send(Reply::SongAbout { song_id: song_id.clone(), about: saved.clone() });
+                                        wk();
+                                        if saved.all_done() {
+                                            return Ok(None);
+                                        }
+                                    }
+                                    let dl_store = downloads.clone();
+                                    let song_for_save = song.clone();
                                     mochy_core::song_about::load(&innertube, &song, move |about| {
+                                        if about.all_done() || about.facts_done() {
+                                            let _ = dl_store.save_about(&song_for_save, &about);
+                                        }
                                         if out.send(Reply::SongAbout { song_id: song_id.clone(), about }).is_ok() {
                                             wk();
                                         }
@@ -1874,8 +1975,28 @@ impl Backend {
         let _ = self.requests.send(Request::UngroupDownload(id));
     }
 
+    pub(crate) fn delete_download_playlist(&self, id: String) {
+        let _ = self.requests.send(Request::DeleteDownloadPlaylist(id));
+    }
+
     pub(crate) fn remove_download(&self, id: String, cancel: bool) {
         let _ = self.requests.send(Request::RemoveDownload { id, cancel });
+    }
+
+    pub(crate) fn open_downloads_folder(&self, song_id: Option<String>) {
+        let _ = self.requests.send(Request::OpenDownloadsFolder(song_id));
+    }
+
+    pub(crate) fn pick_downloads_folder(&self) {
+        let _ = self.requests.send(Request::PickDownloadsFolder);
+    }
+
+    pub(crate) fn set_downloads_folder(&self, folder: Option<String>) {
+        let _ = self.requests.send(Request::SetDownloadsFolder(folder));
+    }
+
+    pub(crate) fn save_device_playlist_local(&self, title: String, cover: Option<String>, songs: Vec<SongItem>, update_id: Option<String>) {
+        let _ = self.requests.send(Request::SaveDevicePlaylistLocal { title, cover, songs, update_id });
     }
 
     pub fn recover(&self) {
@@ -2517,6 +2638,48 @@ pub fn save_picked_cover(covers_dir: &Path, playlist_id: &str, source: &Path) ->
     Ok(dest.to_string_lossy().into_owned())
 }
 
+fn open_dir(path: &Path) {
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
+fn merge_downloads_into_local(tracks: &mut Vec<mochy_core::local::LocalTrack>, downloads: &Downloads) {
+    use std::collections::HashSet;
+    let existing: HashSet<String> = tracks.iter().map(|t| t.id.clone()).collect();
+    for dl in downloads.rows() {
+        let crate::downloads::Status::Ready { bytes } = dl.status else { continue };
+        if existing.contains(&dl.song.id) {
+            continue;
+        }
+        let audio_path = downloads.track_dir(&dl.song.id).join("audio");
+        if !audio_path.is_file() {
+            continue;
+        }
+        let format = dl.quality_label().unwrap_or_else(|| "AUDIO".into());
+        tracks.push(mochy_core::local::LocalTrack {
+            id: dl.song.id.clone(),
+            path: audio_path.to_string_lossy().into_owned(),
+            title: dl.song.title.clone(),
+            artist: dl.song.artist_names(),
+            album: dl.song.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+            duration: dl.duration.unwrap_or(dl.song.duration.unwrap_or(0) as f64).round() as i64,
+            track: None,
+            mime: String::new(),
+            format,
+            bytes,
+            modified: dl.downloaded_at.unwrap_or(0) / 1000,
+            sample_rate: dl.sample_rate.and_then(|sr| u32::try_from(sr).ok()),
+            bit_depth: None,
+            has_art: dl.cover_file.is_some(),
+            offline: false,
+        });
+    }
+}
+
 async fn compute_storage(library: &Library, local: &LocalMusic) -> StorageStats {
     let tracks = local.all().await;
     let local_bytes: u64 = tracks.iter().map(|t| t.bytes).sum();
@@ -2631,7 +2794,7 @@ fn track_of(song: &SongItem) -> modules::Track {
 }
 
 // a song living on a paired phone plays from the phone over the wi-fi, and a file on this computer straight from the disk, while anything else is youtube's
-async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, song: &SongItem) -> Option<Result<Playable, String>> {
+async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, downloads: &Downloads, song: &SongItem) -> Option<Result<Playable, String>> {
     let source = song.source.as_deref()?;
     let duration = song.duration.map(|d| d as f64);
     if let Some(device_id) = source.strip_prefix("link:") {
@@ -2641,6 +2804,11 @@ async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, song: &SongIte
         return None;
     }
     let Some(track) = local.get(&song.id).await else {
+        let mut dl_song = song.clone();
+        dl_song.source = Some(crate::downloads::SOURCE.into());
+        if let Some(playable) = downloads.playable(&dl_song) {
+            return Some(Ok(playable));
+        }
         return Some(Err("Couldn't find this song's file on this computer any more.".into()));
     };
     let ext = Path::new(&track.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase();
@@ -3204,16 +3372,49 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
         let duration = info.approx_duration;
         transfer_candidate(info, meta, duration).await
     };
-    let ((meta, duration, bytes), lyrics, cover) = tokio::try_join!(audio, async { Ok(lyrics.await) }, async { Ok(cover.await) })?;
-    if let Some(lyrics) = lyrics {
-        if let Err(error) = pending.write_lyrics(&lyrics) {
+    let about_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<mochy_core::song_about::SongAbout>));
+    let about_fut = {
+        let slot = about_slot.clone();
+        async move {
+            mochy_core::song_about::load(innertube, song, move |info| {
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(info);
+                }
+            })
+            .await;
+            about_slot.lock().ok().and_then(|g| g.clone())
+        }
+    };
+    let ((mut meta, duration, mut bytes), lyrics, cover, about) =
+        tokio::try_join!(audio, async { Ok(lyrics.await) }, async { Ok(cover.await) }, async { Ok(about_fut.await) })?;
+    if let Some(lyrics) = &lyrics {
+        if let Err(error) = pending.write_lyrics(lyrics) {
             crate::diag::log(&format!("Couldn't save offline lyrics for {}: {error}", song.id));
         }
     }
-    if let Some(cover) = cover {
-        if let Err(error) = pending.write_cover(&cover) {
+    if let Some(cover) = &cover {
+        if let Err(error) = pending.write_cover(cover) {
             crate::diag::log(&format!("Couldn't save offline cover for {}: {error}", song.id));
         }
+    }
+    if let Some(about) = &about {
+        if let Err(error) = pending.write_about(about) {
+            crate::diag::log(&format!("Couldn't save offline about metadata for {}: {error}", song.id));
+        }
+    }
+    // embed all available metadata (title, artist, album, genre, date, credits, label, about, lyrics, cover) into the audio file
+    let plain_lyrics = lyrics.as_ref().map(|l| l.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"));
+    if let Err(error) = mochy_core::song_about::embed_audio_tags(
+        &pending.audio(),
+        song,
+        about.as_ref(),
+        plain_lyrics.as_deref(),
+        cover.as_deref(),
+    ) {
+        crate::diag::log(&format!("Skipping embedded tags for {}: {error}", song.id));
+    } else if let Ok(stat) = std::fs::metadata(pending.audio()) {
+        bytes = stat.len();
+        meta.file_size = Some(bytes);
     }
     downloads.commit(song, generation, &pending, &meta, duration, bytes).map_err(save_error)
 }
@@ -3412,9 +3613,18 @@ async fn download_from_device(link: Arc<LinkHub>, device_id: String, path: Strin
 }
 
 // a cover kept inside a song file on this computer or on a paired phone, none for a web url, and an empty answer when the file has no picture or the phone is away
-async fn own_art(link: &LinkHub, local: &LocalMusic, url: &str) -> Option<Option<Vec<u8>>> {
+async fn own_art(link: &LinkHub, local: &LocalMusic, downloads: &Downloads, url: &str) -> Option<Option<Vec<u8>>> {
     if let Some(id) = url.strip_prefix("local-art:") {
-        return Some(local.art(id).await.map(|(bytes, _)| bytes));
+        if let Some((bytes, _)) = local.art(id).await {
+            return Some(Some(bytes));
+        }
+        let cover = downloads.track_dir(id).join("cover.jpg");
+        if let Ok(bytes) = std::fs::read(cover) {
+            if !bytes.is_empty() {
+                return Some(Some(bytes));
+            }
+        }
+        return Some(None);
     }
     if let Some(rest) = url.strip_prefix("link-playlist-art:") {
         let (device, pid) = rest.split_once(':')?;

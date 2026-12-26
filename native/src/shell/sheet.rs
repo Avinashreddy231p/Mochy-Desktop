@@ -515,7 +515,19 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 shell.backend.save_from_device(song.clone());
                 shell.toast("Copying from the phone...".into());
             }
-            Some("local") | Some(crate::downloads::SOURCE) => shell.toast("This song is already on this computer.".into()),
+            Some("local") => shell.toast("This song is already on this computer.".into()),
+            Some(crate::downloads::SOURCE) => {
+                let still_present = shell.backend.downloads.rows().iter().any(|d| {
+                    d.song.id == song.id && !matches!(d.status, crate::downloads::Status::Failed(_))
+                });
+                if still_present {
+                    shell.toast("This song is already on this computer.".into());
+                } else {
+                    let clean = crate::downloads::original_song(song.clone());
+                    shell.backend.download_song(clean, high_quality_stream(&shell.settings));
+                    shell.show_downloads();
+                }
+            }
             _ if crate::downloads::supported(song) => {
                 shell.backend.download_song(song.clone(), high_quality_stream(&shell.settings));
                 shell.show_downloads();

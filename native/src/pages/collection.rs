@@ -35,6 +35,7 @@ pub enum Action {
     Play(usize),
     Shuffle,
     Download,
+    AddToLocal,
     Back,
     Retry,
     // a song's menu, from its ••• (anchored there) or a right click (at the pointer)
@@ -170,11 +171,18 @@ impl CollectionPage {
             .child(icon("shuffle", 14.0, TEXT))
             .child(text("Shuffle", bold(13.0, TEXT)));
         let download_id = id("collection-download");
+        let add_local_id = id("collection-add-local");
         let can_download = matches!(self.opened.id, CollectionId::Playlist(_)) && self.collection().is_some_and(|collection| {
             !collection.songs.is_empty() || collection.continuation.is_some()
         });
+        let can_add_local = matches!(self.opened.id, CollectionId::Playlist(_))
+            && !self.editable
+            && self.collection().is_some_and(|collection| !collection.songs.is_empty());
         if can_download && ui.clicked(download_id) {
             action = Action::Download;
+        }
+        if can_add_local && ui.clicked(add_local_id) {
+            action = Action::AddToLocal;
         }
 
         let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
@@ -197,8 +205,9 @@ impl CollectionPage {
             .child(text(eyebrow, font(12.0, TEXT_SECONDARY)))
             .child(text_raw(title, bold(28.0, TEXT).line_height(1.1).lines(2)))
             .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, TEXT_SECONDARY).lines(1)))
-            .child(row().gap(8.0).align_center().margin(6.0, 0.0, 0.0, 0.0).child(play).child(shuffle)
-                .child_if(can_download, || super::downloads::button(ui, download_id, "Download playlist")));
+            .child(row().gap(8.0).wrap().align_center().margin(6.0, 0.0, 0.0, 0.0).child(play).child(shuffle)
+                .child_if(can_download, || super::downloads::button(ui, download_id, "Download playlist"))
+                .child_if(can_add_local, || super::downloads::button(ui, add_local_id, "Add to local")));
 
         let hero_block_h = 32.0 + 16.0 + cover_size + 16.0;
         let hero_block = col()

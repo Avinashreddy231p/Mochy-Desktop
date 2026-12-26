@@ -8,15 +8,15 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 
 pub(crate) const SOURCE: &str = "download";
 
 #[derive(Clone)]
 pub(crate) enum Status {
-    Downloading { bytes: u64, total: Option<u64> },
+    Downloading { bytes: u64, total: Option<u64>, speed_bps: f64 },
     Ready { bytes: u64 },
     Failed(String),
 }
@@ -26,7 +26,61 @@ pub(crate) struct Download {
     pub song: SongItem,
     pub status: Status,
     pub has_lyrics: bool,
+    pub has_about: bool,
     pub cover_file: Option<String>,
+    pub codec: Option<String>,
+    pub bitrate: Option<i64>,
+    pub sample_rate: Option<i64>,
+    pub duration: Option<f64>,
+    pub downloaded_at: Option<u64>,
+}
+
+impl Download {
+    pub fn file_bytes(&self) -> u64 {
+        match self.status {
+            Status::Ready { bytes } => bytes,
+            Status::Downloading { bytes, .. } => bytes,
+            Status::Failed(_) => 0,
+        }
+    }
+
+    pub fn quality_label(&self) -> Option<String> {
+        format_quality(self.codec.as_deref(), self.bitrate, self.sample_rate)
+    }
+}
+
+pub(crate) fn format_quality(codec: Option<&str>, bitrate: Option<i64>, sample_rate: Option<i64>) -> Option<String> {
+    let raw = codec.map(str::trim).unwrap_or("").to_ascii_lowercase();
+    let label = if raw.contains("flac") {
+        "FLAC".to_string()
+    } else if raw.contains("opus") {
+        "OPUS".to_string()
+    } else if raw.contains("mp4a") || raw.contains("aac") {
+        "AAC".to_string()
+    } else if raw.contains("mp3") || raw.contains("mpeg") {
+        "MP3".to_string()
+    } else if raw.contains("vorbis") || raw.contains("ogg") {
+        "OGG".to_string()
+    } else if raw.contains("wav") || raw.contains("pcm") {
+        "WAV".to_string()
+    } else if !raw.is_empty() {
+        raw.to_ascii_uppercase()
+    } else {
+        return None;
+    };
+    if label == "FLAC" {
+        if let Some(sr) = sample_rate.filter(|&sr| sr > 48_000) {
+            return Some(format!("FLAC {}kHz", sr / 1000));
+        }
+        return Some(label);
+    }
+    if let Some(br) = bitrate.filter(|&br| br > 0) {
+        let kbps = if br > 10_000 { br / 1000 } else { br };
+        if kbps > 0 {
+            return Some(format!("{label} {kbps}k"));
+        }
+    }
+    Some(label)
 }
 
 #[derive(Clone)]
@@ -42,10 +96,13 @@ struct Entry {
     row: Download,
     generation: u64,
     cancel: Option<oneshot::Sender<()>>,
+    last_bytes: u64,
+    last_tick: Instant,
 }
 
 pub(crate) struct Downloads {
-    root: PathBuf,
+    profile: PathBuf,
+    root: RwLock<PathBuf>,
     entries: Mutex<BTreeMap<String, Entry>>,
     playlists: Mutex<Vec<DownloadPlaylist>>,
     manual_lyrics: Mutex<BTreeMap<String, Lyrics>>,
@@ -76,18 +133,54 @@ fn video_id(id: &str) -> bool {
 }
 
 impl Downloads {
+    pub fn default_root(profile: &Path) -> PathBuf {
+        profile.join("Downloads")
+    }
+
     pub fn new(profile: &Path) -> Self {
         Self {
-            root: profile.join("Downloads"), entries: Mutex::new(BTreeMap::new()),
-            playlists: Mutex::new(Vec::new()), manual_lyrics: Mutex::new(BTreeMap::new()), serial: AtomicU64::new(1),
+            profile: profile.to_path_buf(),
+            root: RwLock::new(Self::default_root(profile)),
+            entries: Mutex::new(BTreeMap::new()),
+            playlists: Mutex::new(Vec::new()),
+            manual_lyrics: Mutex::new(BTreeMap::new()),
+            serial: AtomicU64::new(1),
         }
     }
 
+    pub fn root(&self) -> PathBuf {
+        self.root.read().unwrap().clone()
+    }
+
+    pub fn track_dir(&self, id: &str) -> PathBuf {
+        self.root().join(dir_name(id))
+    }
+
+    pub fn set_root(&self, new_root: Option<PathBuf>) {
+        let target = new_root.unwrap_or_else(|| Self::default_root(&self.profile));
+        *self.root.write().unwrap() = target;
+    }
+
+    pub fn failed_songs(&self) -> Vec<SongItem> {
+        self.entries.lock().unwrap().values()
+            .filter(|e| matches!(e.row.status, Status::Failed(_)))
+            .map(|e| e.row.song.clone())
+            .collect()
+    }
+
+    pub fn active_ids(&self) -> Vec<String> {
+        self.entries.lock().unwrap().iter()
+            .filter(|(_, e)| matches!(e.row.status, Status::Downloading { .. }))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub fn load_saved(&self) {
+        let root = self.root();
         *self.manual_lyrics.lock().unwrap() = fs::read(self.manual_lyrics_path()).ok()
             .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default();
         let mut entries = BTreeMap::new();
-        for dir in fs::read_dir(&self.root).into_iter().flatten().flatten() {
+        for dir in fs::read_dir(&root).into_iter().flatten().flatten() {
             if !dir.file_type().is_ok_and(|ty| ty.is_dir()) {
                 continue;
             }
@@ -111,16 +204,37 @@ impl Downloads {
             let bytes = file.len();
             if dir_name(&song.id) == name && file.is_file() && bytes > 0 && meta["bytes"].as_u64() == Some(bytes) {
                 let has_lyrics = read_lyrics(&path).is_some();
+                let has_about = path.join("about.json").is_file();
                 let cover_file = saved_cover(path.join("cover.jpg"));
-                entries.insert(song.id.clone(), Entry { row: Download { song, status: Status::Ready { bytes }, has_lyrics, cover_file }, generation: 0, cancel: None });
+                let downloaded_at = meta["downloadedAt"].as_u64().or_else(|| {
+                    file.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64)
+                });
+                entries.insert(song.id.clone(), Entry {
+                    row: Download {
+                        song,
+                        status: Status::Ready { bytes },
+                        has_lyrics,
+                        has_about,
+                        cover_file,
+                        codec: meta["codec"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                        bitrate: meta["bitrate"].as_i64(),
+                        sample_rate: meta["sampleRate"].as_i64(),
+                        duration: meta["duration"].as_f64(),
+                        downloaded_at,
+                    },
+                    generation: 0,
+                    cancel: None,
+                    last_bytes: bytes,
+                    last_tick: Instant::now(),
+                });
             }
         }
         *self.entries.lock().unwrap() = entries;
-        let playlists = fs::read(self.root.join("playlists.json")).ok()
+        let playlists = fs::read(root.join("playlists.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok())
             .unwrap_or_default().into_iter().filter_map(|value| {
                 let id = value["id"].as_str()?.to_owned();
-                let cover_file = playlist_cover_name(&id).and_then(|name| saved_cover(self.root.join(name)));
+                let cover_file = playlist_cover_name(&id).and_then(|name| saved_cover(root.join(name)));
                 Some(DownloadPlaylist {
                     id, cover_file,
                     title: value["title"].as_str()?.to_owned(),
@@ -142,7 +256,7 @@ impl Downloads {
     }
 
     fn manual_lyrics_path(&self) -> PathBuf {
-        self.root.with_file_name("ManualLyrics.json")
+        self.profile.join("ManualLyrics.json")
     }
 
     pub fn manual_lyrics(&self, song: &SongItem) -> Option<Lyrics> {
@@ -160,7 +274,7 @@ impl Downloads {
 
     fn translation_path(&self, id: &str, language: &str) -> Option<PathBuf> {
         (video_id(id) && !language.is_empty() && language.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-'))
-            .then(|| self.root.with_file_name("TranslatedLyrics").join(format!("{id}-{language}.json")))
+            .then(|| self.profile.join("TranslatedLyrics").join(format!("{id}-{language}.json")))
     }
 
     pub fn translated_lyrics(&self, id: &str, language: &str) -> Option<Lyrics> {
@@ -206,11 +320,11 @@ impl Downloads {
         let json = serde_json::to_vec(&updated.iter().map(|p| json!({
             "id": p.id, "title": p.title, "songs": p.songs, "cover": p.cover,
         })).collect::<Vec<_>>())?;
-        self.write_index(&self.root.join("playlists.json"), &json)?;
+        self.write_index(&self.root().join("playlists.json"), &json)?;
         *playlists = updated;
         if removing {
             if let Some(name) = playlist_cover_name(id) {
-                let _ = fs::remove_file(self.root.join(name));
+                let _ = fs::remove_file(self.root().join(name));
             }
         }
         Ok(())
@@ -220,7 +334,7 @@ impl Downloads {
         let mut playlists = self.playlists.lock().unwrap();
         let Some(row) = playlists.iter_mut().find(|p| p.id == id) else { return Ok(()) };
         let name = playlist_cover_name(id).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid playlist ID"))?;
-        let path = self.root.join(name);
+        let path = self.root().join(name);
         self.write_index(&path, bytes)?;
         row.cover_file = saved_cover(path);
         Ok(())
@@ -229,7 +343,7 @@ impl Downloads {
     pub fn save_track_cover(&self, song: &SongItem, bytes: &[u8]) -> io::Result<()> {
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.get_mut(&song.id).filter(|e| matches!(e.row.status, Status::Ready { .. })) {
-            let path = self.root.join(dir_name(&song.id)).join("cover.jpg");
+            let path = self.root().join(dir_name(&song.id)).join("cover.jpg");
             self.write_index(&path, bytes)?;
             entry.row.cover_file = saved_cover(path);
         }
@@ -267,7 +381,7 @@ impl Downloads {
         if !entries.get(&song.id)?.row.has_lyrics {
             return None;
         }
-        read_lyrics(&self.root.join(dir_name(&song.id)))
+        read_lyrics(&self.root().join(dir_name(&song.id)))
     }
 
     pub fn save_lyrics(&self, song: &SongItem, lyrics: &Lyrics, only_missing: bool) -> io::Result<bool> {
@@ -276,9 +390,25 @@ impl Downloads {
         }
         let mut entries = self.entries.lock().unwrap();
         let Some(entry) = entries.get_mut(&song.id).filter(|e| matches!(e.row.status, Status::Ready { .. }) && (!only_missing || !e.row.has_lyrics)) else { return Ok(false) };
-        self.write_index(&self.root.join(dir_name(&song.id)).join("lyrics.json"), &serde_json::to_vec(lyrics)?)?;
+        self.write_index(&self.root().join(dir_name(&song.id)).join("lyrics.json"), &serde_json::to_vec(lyrics)?)?;
         entry.row.has_lyrics = true;
         Ok(true)
+    }
+
+    pub fn about(&self, song: &SongItem) -> Option<mochy_core::song_about::SongAbout> {
+        let path = self.root().join(dir_name(&song.id)).join("about.json");
+        let bytes = fs::read(path).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn save_about(&self, song: &SongItem, about: &mochy_core::song_about::SongAbout) -> io::Result<()> {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.get_mut(&song.id).filter(|e| matches!(e.row.status, Status::Ready { .. })) {
+            let path = self.root().join(dir_name(&song.id)).join("about.json");
+            self.write_index(&path, &serde_json::to_vec(about)?)?;
+            entry.row.has_about = true;
+        }
+        Ok(())
     }
 
     pub fn begin(&self, song: SongItem) -> Option<(u64, oneshot::Receiver<()>)> {
@@ -292,9 +422,22 @@ impl Downloads {
         let generation = self.serial.fetch_add(1, Ordering::Relaxed);
         let (cancel, receiver) = oneshot::channel();
         entries.insert(song.id.clone(), Entry {
-            row: Download { song, status: Status::Downloading { bytes: 0, total: None }, has_lyrics: false, cover_file: None },
+            row: Download {
+                song,
+                status: Status::Downloading { bytes: 0, total: None, speed_bps: 0.0 },
+                has_lyrics: false,
+                has_about: false,
+                cover_file: None,
+                codec: None,
+                bitrate: None,
+                sample_rate: None,
+                duration: None,
+                downloaded_at: None,
+            },
             generation,
             cancel: Some(cancel),
+            last_bytes: 0,
+            last_tick: Instant::now(),
         });
         Some((generation, receiver))
     }
@@ -307,7 +450,7 @@ impl Downloads {
         }
         let trash = if matches!(entry.row.status, Status::Ready { .. }) {
             let trash = self.pending_path(self.serial.fetch_add(1, Ordering::Relaxed));
-            match fs::rename(self.root.join(dir_name(id)), &trash) {
+            match fs::rename(self.root().join(dir_name(id)), &trash) {
                 Ok(()) => Some(trash),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
@@ -326,11 +469,11 @@ impl Downloads {
     }
 
     fn pending_path(&self, generation: u64) -> PathBuf {
-        self.root.join(format!(".pending-{}-{generation}", std::process::id()))
+        self.root().join(format!(".pending-{}-{generation}", std::process::id()))
     }
 
     pub fn pending(&self, generation: u64) -> io::Result<Pending> {
-        fs::create_dir_all(&self.root)?;
+        fs::create_dir_all(self.root())?;
         let path = self.pending_path(generation);
         fs::create_dir(&path)?;
         Ok(Pending(path))
@@ -338,7 +481,21 @@ impl Downloads {
 
     pub fn progress(&self, id: &str, generation: u64, bytes: u64, total: Option<u64>) {
         if let Some(entry) = self.entries.lock().unwrap().get_mut(id).filter(|e| e.generation == generation) {
-            entry.row.status = Status::Downloading { bytes, total };
+            let now = Instant::now();
+            let dt = now.duration_since(entry.last_tick).as_secs_f64();
+            let prev_speed = match entry.row.status {
+                Status::Downloading { speed_bps, .. } => speed_bps,
+                _ => 0.0,
+            };
+            let speed_bps = if dt >= 0.12 && bytes >= entry.last_bytes {
+                let instant = (bytes - entry.last_bytes) as f64 / dt;
+                entry.last_bytes = bytes;
+                entry.last_tick = now;
+                if prev_speed <= 0.0 { instant } else { prev_speed * 0.65 + instant * 0.35 }
+            } else {
+                prev_speed
+            };
+            entry.row.status = Status::Downloading { bytes, total, speed_bps };
         }
     }
 
@@ -353,18 +510,21 @@ impl Downloads {
         if bytes == 0 || fs::metadata(pending.audio())?.len() != bytes {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Incomplete audio file"));
         }
+        let downloaded_at = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
         let mut index = File::create(pending.0.join("track.json"))?;
         serde_json::to_writer(&mut index, &json!({
             "song": song, "bytes": bytes, "duration": duration,
             "loudness": meta.loudness_db, "codec": meta.codec,
             "mime": meta.mime, "sampleRate": meta.sample_rate, "bitrate": meta.bitrate,
+            "downloadedAt": downloaded_at,
         }))?;
         index.sync_all()?;
         drop(index);
         let has_lyrics = read_lyrics(&pending.0).is_some();
+        let has_about = pending.0.join("about.json").is_file();
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.get_mut(&song.id).filter(|e| e.generation == generation) {
-            let destination = self.root.join(dir_name(&song.id));
+            let destination = self.root().join(dir_name(&song.id));
             let stale = self.pending_path(self.serial.fetch_add(1, Ordering::Relaxed));
             let replaced = match fs::rename(&destination, &stale) {
                 Ok(()) => true,
@@ -379,7 +539,13 @@ impl Downloads {
             }
             entry.row.status = Status::Ready { bytes };
             entry.row.has_lyrics = has_lyrics;
+            entry.row.has_about = has_about;
             entry.row.cover_file = saved_cover(destination.join("cover.jpg"));
+            entry.row.codec = (!meta.codec.is_empty()).then(|| meta.codec.clone());
+            entry.row.bitrate = meta.bitrate;
+            entry.row.sample_rate = meta.sample_rate;
+            entry.row.duration = duration;
+            entry.row.downloaded_at = downloaded_at;
             entry.cancel = None;
             drop(entries);
             if replaced {
@@ -395,7 +561,7 @@ impl Downloads {
         }
         let entries = self.entries.lock().unwrap();
         let Status::Ready { bytes } = entries.get(&song.id)?.row.status else { return None };
-        let path = self.root.join(dir_name(&song.id));
+        let path = self.root().join(dir_name(&song.id));
         let buffer = StreamBuffer::from_file(path.join("audio"))?;
         if buffer.len() != bytes {
             return None;
@@ -454,6 +620,12 @@ impl Pending {
     pub fn write_lyrics(&self, lyrics: &Lyrics) -> io::Result<()> {
         let mut file = File::create(self.0.join("lyrics.json"))?;
         serde_json::to_writer(&mut file, lyrics)?;
+        file.sync_all()
+    }
+
+    pub fn write_about(&self, about: &mochy_core::song_about::SongAbout) -> io::Result<()> {
+        let mut file = File::create(self.0.join("about.json"))?;
+        serde_json::to_writer(&mut file, about)?;
         file.sync_all()
     }
 

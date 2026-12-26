@@ -144,6 +144,10 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Blur quality", keywords: "blur ultra low high gpu smooth blocky", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Animations", keywords: "motion springs", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Storage & backups", keywords: "cache export import json", cat: Category::Storage, sub: None },
+    SearchEntry { title: "Downloads folder", keywords: "download save location path directory offline storage", cat: Category::Storage, sub: None },
+    SearchEntry { title: "Include downloads in Local music", keywords: "download local library offline show songs", cat: Category::Storage, sub: None },
+    SearchEntry { title: "Save lyrics with downloads", keywords: "download lyrics offline lrc", cat: Category::Storage, sub: None },
+    SearchEntry { title: "Save covers with downloads", keywords: "download artwork cover image offline", cat: Category::Storage, sub: None },
     SearchEntry { title: "Device integration", keywords: "phone pair remote sync", cat: Category::Devices, sub: None },
     SearchEntry { title: "Show device playlists in Playlists", keywords: "mirror synced device playlists auto show library sidebar", cat: Category::Devices, sub: None },
     SearchEntry { title: "Local music folders", keywords: "flac mp3 m4a local", cat: Category::Local, sub: None },
@@ -573,6 +577,23 @@ pub(crate) fn auto_update_check(s: &AppSettings) -> bool {
 // frees gpu and memory while the window sits hidden or unfocused in the background
 pub(crate) fn background_restriction_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["behavior", "backgroundRestriction"], true)
+}
+
+pub(crate) fn downloads_folder(s: &AppSettings) -> Option<String> {
+    let raw = pref_str(s, &["downloads", "folder"], "").trim();
+    (!raw.is_empty()).then(|| raw.to_string())
+}
+
+pub(crate) fn include_downloads_in_local(s: &AppSettings) -> bool {
+    pref_bool(s, &["downloads", "includeInLocal"], false)
+}
+
+pub(crate) fn downloads_save_lyrics(s: &AppSettings) -> bool {
+    pref_bool(s, &["downloads", "saveLyrics"], true)
+}
+
+pub(crate) fn downloads_save_covers(s: &AppSettings) -> bool {
+    pref_bool(s, &["downloads", "saveCovers"], true)
 }
 
 pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {

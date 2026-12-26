@@ -65,7 +65,7 @@ impl AboutSource {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StoreKind {
     Spotify,
     YouTubeMusic,
@@ -84,20 +84,21 @@ impl StoreKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AboutArtist {
     pub id: Option<String>,
     pub name: String,
     pub image_url: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StoreLink {
     pub kind: StoreKind,
     pub url: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SongAbout {
     pub song_id: String,
     pub artist: Option<String>,
@@ -200,6 +201,94 @@ impl SongAbout {
             .into_iter()
             .find(|&s| s != current && self.text_for(s).is_some())
     }
+}
+
+// writes all available track, credit, about, lyrics and cover metadata directly into the audio file via lofty;
+// failures on exotic/raw containers are ignored by callers so sidecar json files remain authoritative
+pub fn embed_audio_tags(
+    path: &std::path::Path,
+    song: &SongItem,
+    about: Option<&SongAbout>,
+    lyrics_text: Option<&str>,
+    cover_bytes: Option<&[u8]>,
+) -> Result<(), String> {
+    use lofty::config::WriteOptions;
+    use lofty::file::TaggedFileExt;
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::probe::Probe;
+    use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagItem, ItemValue};
+
+    let mut tagged = Probe::open(path)
+        .map_err(|e| e.to_string())?
+        .guess_file_type()
+        .map_err(|e| e.to_string())?
+        .read()
+        .map_err(|e| e.to_string())?;
+
+    let tag_type = tagged.primary_tag_type();
+    if tagged.primary_tag().is_none() {
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let tag = tagged.primary_tag_mut().ok_or_else(|| "no tag".to_string())?;
+
+    tag.set_title(song.title.clone());
+    let artist_str = song.artist_names();
+    if !artist_str.is_empty() {
+        tag.set_artist(artist_str);
+    }
+    if let Some(album) = &song.album {
+        tag.set_album(album.name.clone());
+    }
+
+    if let Some(info) = about {
+        if let Some(genre) = info.genre.as_deref().filter(|s| !s.trim().is_empty()) {
+            tag.set_genre(genre.to_string());
+        }
+        if let Some(released) = info.released.as_deref().filter(|s| !s.trim().is_empty()) {
+            tag.insert(TagItem::new(ItemKey::RecordingDate, ItemValue::Text(released.to_string())));
+            if let Some(y) = released.split(|c: char| !c.is_ascii_digit()).find(|p| p.len() == 4) {
+                tag.insert(TagItem::new(ItemKey::Year, ItemValue::Text(y.to_string())));
+            }
+        }
+        if let Some(written) = info.written_by.as_deref().filter(|s| !s.trim().is_empty()) {
+            tag.insert(TagItem::new(ItemKey::Composer, ItemValue::Text(written.to_string())));
+        }
+        if let Some(produced) = info.produced_by.as_deref().filter(|s| !s.trim().is_empty()) {
+            tag.insert(TagItem::new(ItemKey::Producer, ItemValue::Text(produced.to_string())));
+        }
+        if let Some(label) = info.label.as_deref().filter(|s| !s.trim().is_empty()) {
+            tag.insert(TagItem::new(ItemKey::Publisher, ItemValue::Text(label.to_string())));
+        }
+        let best_about = info
+            .genius_about
+            .as_deref()
+            .or(info.wiki_about.as_deref())
+            .or(info.musixmatch_about.as_deref())
+            .or(info.youtube_about.as_deref())
+            .filter(|s| !s.trim().is_empty());
+        if let Some(desc) = best_about {
+            tag.set_comment(desc.to_string());
+        }
+    }
+
+    if let Some(text) = lyrics_text.filter(|s| !s.trim().is_empty()) {
+        tag.insert(TagItem::new(ItemKey::Lyrics, ItemValue::Text(text.to_string())));
+    }
+
+    if let Some(bytes) = cover_bytes.filter(|b| !b.is_empty()) {
+        let mime = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+            MimeType::Png
+        } else {
+            MimeType::Jpeg
+        };
+        let pic = Picture::unchecked(bytes.to_vec())
+            .pic_type(PictureType::CoverFront)
+            .mime_type(mime)
+            .build();
+        tag.push_picture(pic);
+    }
+
+    tag.save_to_path(path, WriteOptions::default()).map_err(|e| e.to_string())
 }
 
 // returns cached song info immediately when complete, else runs every source in parallel and reports each update

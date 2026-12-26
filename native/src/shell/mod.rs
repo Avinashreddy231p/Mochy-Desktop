@@ -230,6 +230,7 @@ pub struct Shell {
     mirror_sig: u64,
     home: Home,
     library: LibraryPage,
+    downloads_ui: crate::pages::downloads::DownloadsUi,
     pub(crate) local: LocalPage,
     pub(crate) stats: StatsPage,
     pub(crate) search: SearchPage,
@@ -410,6 +411,7 @@ impl Shell {
             mirror_sig: 0,
             home: Home::new(),
             library: LibraryPage::new(),
+            downloads_ui: crate::pages::downloads::DownloadsUi::default(),
             local: LocalPage::new(),
             stats: StatsPage::default(),
             search: SearchPage::default(),
@@ -1650,6 +1652,71 @@ impl Shell {
         true
     }
 
+    fn handle_downloads_action(&mut self, action: crate::pages::downloads::Action) {
+        use crate::pages::downloads::Action;
+        match action {
+            Action::Play(songs, index) => {
+                if self.steer.is_some() {
+                    self.backend.link_remote_stop();
+                    if let Some(state) = &mut self.link_state {
+                        state.remote = None;
+                    }
+                    steer::follow(self);
+                }
+                self.play_list_local(songs, index);
+            }
+            Action::Shuffle(songs) => {
+                if self.steer.is_some() {
+                    self.backend.link_remote_stop();
+                    if let Some(state) = &mut self.link_state {
+                        state.remote = None;
+                    }
+                    steer::follow(self);
+                }
+                self.set_shuffle(true);
+                self.play_list_local(songs, 0);
+            }
+            Action::Remove { id, cancel } => self.backend.remove_download(id, cancel),
+            Action::Retry(song) => self.backend.download_song(song, settings_prefs::high_quality_stream(&self.settings)),
+            Action::RetryAllFailed(songs) => {
+                let hq = settings_prefs::high_quality_stream(&self.settings);
+                for song in songs {
+                    self.backend.download_song(song, hq);
+                }
+                self.toast("Retrying failed downloads…".into());
+            }
+            Action::ClearFailed(ids) => {
+                for id in ids {
+                    self.backend.remove_download(id, false);
+                }
+                self.toast("Cleared failed downloads.".into());
+            }
+            Action::CancelAll(ids) => {
+                for id in ids {
+                    self.backend.remove_download(id, true);
+                }
+                self.toast("Cancelled active downloads.".into());
+            }
+            Action::RetryPlaylist(playlist) => self.backend.download_playlist(playlist, None, settings_prefs::high_quality_stream(&self.settings)),
+            Action::RetryLyrics(id) => {
+                self.backend.retry_download_lyrics(id);
+                self.toast("Looking for missing lyrics…".into());
+            }
+            Action::SaveCovers => {
+                self.backend.save_download_covers();
+                self.toast("Saving missing covers…".into());
+            }
+            Action::ImportLyrics(song) => self.backend.import_lyrics(song),
+            Action::Ungroup(id) => self.backend.ungroup_download(id),
+            Action::DeletePlaylist(id) => self.backend.delete_download_playlist(id),
+            Action::OpenFolder(song_id) => self.backend.open_downloads_folder(song_id),
+            Action::OpenSettings => {
+                self.settings_ui.category = settings_prefs::Category::Storage;
+                self.settings_ui.open = true;
+            }
+        }
+    }
+
     fn handle_clicks(&mut self, ui: &mut Ui) {
         let dragged = rail::dragged_destination(self, ui);
         let nav = |ui: &Ui, name| dragged == Some(id(name)) || ui.clicked(id(name));
@@ -1672,7 +1739,7 @@ impl Shell {
             self.close_artist();
             self.backend.local_tracks();
         }
-        if nav(ui, "nav-downloads") || ui.clicked(id("library-downloads")) || ui.clicked(id("home-offline-downloads")) {
+        if nav(ui, "nav-downloads") || ui.clicked(id("home-offline-downloads")) {
             self.show_downloads();
         }
         if nav(ui, "nav-stats") {
@@ -2047,11 +2114,17 @@ impl Shell {
             Tab::Library => {
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
                 let auto_show = settings_prefs::auto_show_device_playlists(&self.settings);
-                let (view, action) = self.library.view(ui, &mut covers, &frame, auto_show);
+                let dl_entries = self.backend.downloads.rows();
+                let dl_playlists = self.backend.downloads.playlists();
+                let (view, action, dl_action) = self.library.view(ui, &mut covers, &frame, auto_show, &mut self.downloads_ui, &dl_entries, &dl_playlists);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 match action {
                     LibraryAction::Play(songs, i) => self.play_list(songs, i),
+                    LibraryAction::Shuffle(songs) => {
+                        self.set_shuffle(true);
+                        self.play_list(songs, 0);
+                    }
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
                     other => {
@@ -2059,6 +2132,9 @@ impl Shell {
                             self.open(opened, clicked_rect);
                         }
                     }
+                }
+                if let Some(act) = dl_action {
+                    self.handle_downloads_action(act);
                 }
                 self.follow(picks, ui, clicked_rect);
             }
@@ -2096,37 +2172,13 @@ impl Shell {
                 self.follow(picks, ui, clicked_rect);
             }
             Tab::Downloads => {
-                use crate::pages::downloads::{self, Action};
                 let entries = self.backend.downloads.rows();
                 let playlists = self.backend.downloads.playlists();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scene.scale());
-                let (view, action) = downloads::view(ui, &mut covers, &entries, &playlists, content_x, m.gutter, (m.width, m.height));
+                let (view, action) = crate::pages::downloads::view(&mut self.downloads_ui, ui, &mut covers, &entries, &playlists, content_x, m.gutter, (m.width, m.height));
                 ui.render(scene, text, view, main);
-                match action {
-                    Some(Action::Play(songs, index)) => {
-                        if self.steer.is_some() {
-                            self.backend.link_remote_stop();
-                            if let Some(state) = &mut self.link_state {
-                                state.remote = None;
-                            }
-                            steer::follow(self);
-                        }
-                        self.play_list_local(songs, index);
-                    }
-                    Some(Action::Remove { id, cancel }) => self.backend.remove_download(id, cancel),
-                    Some(Action::Retry(song)) => self.backend.download_song(song, settings_prefs::high_quality_stream(&self.settings)),
-                    Some(Action::RetryPlaylist(playlist)) => self.backend.download_playlist(playlist, None, settings_prefs::high_quality_stream(&self.settings)),
-                    Some(Action::RetryLyrics(id)) => {
-                        self.backend.retry_download_lyrics(id);
-                        self.toast("Looking for missing lyrics…".into());
-                    }
-                    Some(Action::SaveCovers) => {
-                        self.backend.save_download_covers();
-                        self.toast("Saving missing covers…".into());
-                    }
-                    Some(Action::ImportLyrics(song)) => self.backend.import_lyrics(song),
-                    Some(Action::Ungroup(id)) => self.backend.ungroup_download(id),
-                    None => {}
+                if let Some(act) = action {
+                    self.handle_downloads_action(act);
                 }
             }
             Tab::Stats => {
@@ -2262,6 +2314,16 @@ impl Shell {
                     }, collection.continuation.clone(), settings_prefs::high_quality_stream(&self.settings));
                     self.show_downloads();
                     self.toast("Preparing playlist download…".into());
+                }
+            }
+            Action::AddToLocal => {
+                if let Some(Ok(collection)) = self.route.as_ref().and_then(|page| page.loaded.as_ref()) {
+                    let title = collection.title.clone();
+                    let cover = collection.cover.clone();
+                    let existing = self.library.snapshot().and_then(|snap| {
+                        snap.playlists.iter().find(|p| p.name.eq_ignore_ascii_case(&title)).map(|p| p.id.clone())
+                    });
+                    self.backend.save_device_playlist_local(title, cover, songs, existing);
                 }
             }
             Action::Menu(i, at_pointer) => {

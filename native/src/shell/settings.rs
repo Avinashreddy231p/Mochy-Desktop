@@ -379,7 +379,7 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::NowPlaying => render_now_playing(shell, ui, dirty),
         Category::Behavior => render_behavior(shell, ui, dirty),
         Category::Appearance => render_appearance(shell, ui, dirty),
-        Category::Storage => render_storage(shell, ui),
+        Category::Storage => render_storage(shell, ui, dirty),
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
         Category::Modules => super::settings_modules::render(shell, ui),
@@ -2058,7 +2058,7 @@ fn blur_quality_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
 
 // storage
 
-fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("st-clear")) {
         shell.backend.clear_cache();
     }
@@ -2068,6 +2068,41 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if ui.clicked(id("st-import")) {
         shell.backend.import_user_data();
     }
+    if ui.clicked(id("st-dl-open")) {
+        shell.backend.open_downloads_folder(None);
+    }
+    if ui.clicked(id("st-dl-pick")) {
+        shell.backend.pick_downloads_folder();
+    }
+    if ui.clicked(id("st-dl-reset")) {
+        set_pref(&mut shell.settings, &["downloads", "folder"], json!(""));
+        shell.backend.set_downloads_folder(None);
+        *dirty = true;
+    }
+    let dl_include = crate::shell::settings_prefs::include_downloads_in_local(&shell.settings);
+    let dl_lyrics = crate::shell::settings_prefs::downloads_save_lyrics(&shell.settings);
+    let dl_covers = crate::shell::settings_prefs::downloads_save_covers(&shell.settings);
+    let (r_inc, f_inc) = toggle_row(ui, id("st-dl-include"), Some("music"), "Include downloads in Local music", dl_include);
+    let (r_lyr, f_lyr) = toggle_row(ui, id("st-dl-lyrics"), Some("lyrics"), "Save lyrics with downloads", dl_lyrics);
+    let (r_cov, f_cov) = toggle_row(ui, id("st-dl-covers"), Some("image"), "Save covers with downloads", dl_covers);
+    if f_inc {
+        set_pref(&mut shell.settings, &["downloads", "includeInLocal"], json!(!dl_include));
+        *dirty = true;
+    }
+    if f_lyr {
+        set_pref(&mut shell.settings, &["downloads", "saveLyrics"], json!(!dl_lyrics));
+        *dirty = true;
+    }
+    if f_cov {
+        set_pref(&mut shell.settings, &["downloads", "saveCovers"], json!(!dl_covers));
+        *dirty = true;
+    }
+
+    let dl_rows = shell.backend.downloads.rows();
+    let dl_bytes: u64 = dl_rows.iter().map(crate::downloads::Download::file_bytes).sum();
+    let custom_dir = crate::shell::settings_prefs::downloads_folder(&shell.settings);
+    let dl_path = shell.backend.downloads.root().to_string_lossy().into_owned();
+
     let st = shell.storage;
     let stat_box = |label: &'static str, value: String| {
         col()
@@ -2083,15 +2118,47 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
 
     let stats_row = row()
         .w_full()
+        .wrap()
         .gap(10.0)
         .child(stat_box("Library DB", format_bytes(st.library_bytes)))
         .child(stat_box("Local Audio", format_bytes(st.local_bytes)))
+        .child(stat_box("Downloads", format_bytes(dl_bytes)))
         .child(stat_box("Playlist Covers", format_bytes(st.covers_bytes)));
+
+    let folder_card = card_group()
+        .pad(16.0, 16.0, 16.0, 16.0)
+        .gap(10.0)
+        .child(
+            col()
+                .gap(3.0)
+                .child(text("Downloads folder", bold(14.0, TEXT)))
+                .child(text(dl_path, font(12.0, TEXT_SECONDARY).lines(2))),
+        )
+        .child(
+            row()
+                .w_full()
+                .wrap()
+                .gap(8.0)
+                .child(action_pill(ui, id("st-dl-pick"), "Change folder", false, false))
+                .child(action_pill(ui, id("st-dl-open"), "Open folder", false, false))
+                .child_if(custom_dir.is_some(), || action_pill(ui, id("st-dl-reset"), "Reset default", false, false)),
+        );
+
+    let dl_toggles = card_group()
+        .child(r_inc)
+        .child(row_divider())
+        .child(r_lyr)
+        .child(row_divider())
+        .child(r_cov);
 
     col()
         .w_full()
         .child(page_title("Storage"))
         .child(stats_row)
+        .child(section_title("Downloads"))
+        .child(folder_card)
+        .child(div().h(8.0))
+        .child(dl_toggles)
         .child(section_title("Maintenance & Backups"))
         .child(
             card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
