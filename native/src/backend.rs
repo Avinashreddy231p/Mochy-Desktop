@@ -2827,6 +2827,11 @@ async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, downloads: &Do
         if let Some(playable) = downloads.playable(&dl_song) {
             return Some(Ok(playable));
         }
+        // deleted download/local entry that corresponds to an online song ID: fall back to streaming online
+        let online = crate::downloads::original_song(dl_song);
+        if crate::downloads::supported(&online) {
+            return None;
+        }
         return Some(Err("Couldn't find this song's file on this computer any more.".into()));
     };
     let ext = Path::new(&track.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase();
@@ -4113,7 +4118,7 @@ mod tests {
         let audio = pending.audio();
         std::fs::write(&audio, b"partial file").unwrap();
         downloads.progress(&song.id, old, 12, Some(100));
-        assert!(matches!(downloads.rows()[0].status, downloads::Status::Downloading { bytes: 12, total: Some(100) }));
+        assert!(matches!(downloads.rows()[0].status, downloads::Status::Downloading { bytes: 12, total: Some(100), .. }));
         downloads.cancel_or_delete(&song.id, true).unwrap();
         cancelled.await.unwrap();
         drop(pending);

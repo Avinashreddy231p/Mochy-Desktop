@@ -1315,6 +1315,10 @@ mod tests {
             recap: MonthRecap { month_label: String::new(), plays: 0, minutes: 0, top_songs: vec![], top_artists: vec![] },
             device_playlists: vec![],
             lyrics_offsets: std::collections::HashMap::new(),
+            song_stats: std::collections::HashMap::new(),
+            artist_stats: std::collections::HashMap::new(),
+            artist_id_stats: std::collections::HashMap::new(),
+            album_stats: std::collections::HashMap::new(),
         }
     }
 
