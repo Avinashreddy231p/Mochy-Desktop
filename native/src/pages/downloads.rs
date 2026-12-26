@@ -52,7 +52,7 @@ pub(crate) fn view<'a>(
     right: f32,
     viewport: (f32, f32),
 ) -> (El<'a>, Option<Action>) {
-    let (body, action) = content(state, ui, covers, downloads, playlists, song_stats, left, right, viewport, true);
+    let (body, overlay, action) = content(state, ui, covers, downloads, playlists, song_stats, left, right, viewport, true);
     let page = col()
         .scroll_y(id("downloads-scroll"))
         .w_full()
@@ -61,7 +61,7 @@ pub(crate) fn view<'a>(
         .gap(14.0)
         .child(text("Downloads", bold(44.0, TEXT).tracking(-0.05)))
         .child(body);
-    (page, action)
+    (div().w_full().h_full().child(page).child_opt(overlay), action)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -76,7 +76,7 @@ pub(crate) fn content<'a>(
     right: f32,
     viewport: (f32, f32),
     standalone: bool,
-) -> (El<'a>, Option<Action>) {
+) -> (El<'a>, Option<El<'a>>, Option<Action>) {
     let mut out = col().w_full().gap(12.0);
     let mut action = None;
 
@@ -184,13 +184,14 @@ pub(crate) fn content<'a>(
                     .child(text("No downloads yet", bold(16.0, TEXT)))
                     .child(text("Downloaded songs are available here without internet.", font(13.0, TEXT_SECONDARY))),
             ),
+            None,
             action,
         );
     }
 
     // search + filter + sort dropdown controls
     let search_id = id("downloads-search");
-    let (sort_btn, picked_sort) = crate::widgets::sort_dropdown(ui, "downloads-sort", &DL_SORTS, state.sort, &mut state.sort_open);
+    let (sort_btn, sort_overlay, picked_sort) = crate::widgets::sort_dropdown(ui, "downloads-sort", &DL_SORTS, state.sort, &mut state.sort_open, viewport.0);
     if let Some(idx) = picked_sort {
         state.sort = idx;
     }
@@ -307,6 +308,7 @@ pub(crate) fn content<'a>(
                     .child(text("No matching downloads", bold(15.0, TEXT)))
                     .child(button(ui, clear_id, "Clear filters")),
             ),
+            sort_overlay,
             action,
         );
     }
@@ -446,7 +448,7 @@ pub(crate) fn content<'a>(
         );
     }
 
-    (out, action)
+    (out, sort_overlay, action)
 }
 
 fn playlist_view<'a>(

@@ -244,14 +244,15 @@ pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static 
     strip
 }
 
-// a pill button that opens a crisp dropdown menu of sort choices instead of click-to-cycle
+// a pill button plus an optional overlay dropdown menu (returned separately so callers render it above all page content)
 pub fn sort_dropdown<'a>(
     ui: &mut Ui,
     prefix: &'static str,
     options: &[&'static str],
     active: usize,
     open: &mut bool,
-) -> (El<'a>, Option<usize>) {
+    viewport_w: f32,
+) -> (El<'a>, Option<El<'a>>, Option<usize>) {
     let trigger_id = crate::ui::id(prefix);
     let mut picked = None;
     if ui.clicked(trigger_id) {
@@ -286,14 +287,23 @@ pub fn sort_dropdown<'a>(
         .child(text(label, bold(12.5, TEXT)))
         .child(icon("chevron", 11.0, TEXT_SECONDARY));
 
-    let menu = if *open {
+    let overlay = if *open {
+        let menu_w = 176.0;
+        let (x, y) = match ui.rect(trigger_id) {
+            Some(r) => (r.x.min(viewport_w - menu_w - 16.0).max(16.0), r.bottom() + 6.0),
+            None => (16.0, 120.0),
+        };
+        let dismiss_id = crate::ui::id(&format!("{prefix}-backdrop"));
+        if ui.clicked(dismiss_id) {
+            *open = false;
+        }
         let mut col_menu = crate::ui::col()
-            .absolute(Some(42.0), None, None, Some(0.0))
-            .w(168.0)
-            .p(5.0)
+            .absolute(Some(y), None, None, Some(x))
+            .w(menu_w)
+            .p(6.0)
             .gap(2.0)
             .radius(14.0)
-            .bg(crate::theme::PANEL)
+            .bg(Color::hex(0x1E1E22))
             .stroke(1.0, crate::theme::BORDER_GLASS);
         for (i, opt) in options.iter().enumerate() {
             let item_id = id_at(prefix, i + 1);
@@ -303,7 +313,7 @@ pub fn sort_dropdown<'a>(
                 row()
                     .id(item_id)
                     .w_full()
-                    .h(34.0)
+                    .h(36.0)
                     .px(12.0)
                     .radius(10.0)
                     .align_center()
@@ -313,11 +323,19 @@ pub fn sort_dropdown<'a>(
                     .child_if(is_on, || icon("check", 12.0, TEXT)),
             );
         }
-        Some(col_menu)
+        let backdrop = div()
+            .id(dismiss_id)
+            .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .bg(Color::TRANSPARENT);
+        Some(
+            div()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .child(backdrop)
+                .child(col_menu),
+        )
     } else {
         None
     };
 
-    let wrap = div().no_shrink().child(pill).child_opt(menu);
-    (wrap, picked)
+    (pill, overlay, picked)
 }

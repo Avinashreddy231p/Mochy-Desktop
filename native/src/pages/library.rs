@@ -189,12 +189,12 @@ impl LibraryPage {
         if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
         }
-        let (sort_dropdown_el, picked_sort) = if self.filter == 2 || self.filter == 3 {
-            let (el, picked) = crate::widgets::sort_dropdown(ui, "lib-songs-sort", &SONG_SORTS, self.song_sort, &mut self.sort_open);
-            (Some(el), picked)
+        let (sort_dropdown_el, mut sort_overlay, picked_sort) = if self.filter == 2 || self.filter == 3 {
+            let (el, ov, picked) = crate::widgets::sort_dropdown(ui, "lib-songs-sort", &SONG_SORTS, self.song_sort, &mut self.sort_open, frame.width);
+            (Some(el), ov, picked)
         } else {
             self.sort_open = false;
-            (None, None)
+            (None, None, None)
         };
         if let Some(idx) = picked_sort {
             self.song_sort = idx;
@@ -339,7 +339,7 @@ impl LibraryPage {
                 }
             }
             _ => {
-                let (body, act) = super::downloads::content(
+                let (body, dl_overlay, act) = super::downloads::content(
                     dl_ui,
                     ui,
                     covers,
@@ -351,6 +351,9 @@ impl LibraryPage {
                     (frame.width, 900.0),
                     false,
                 );
+                if dl_overlay.is_some() {
+                    sort_overlay = dl_overlay;
+                }
                 dl_action = act;
                 page = page.child(body.margin(18.0, 0.0, 0.0, 0.0));
             }
@@ -360,7 +363,7 @@ impl LibraryPage {
         let open = ui.flag(id("cover-picker-open"), active.is_some(), 0.2);
         let armed = this.delete_armed.as_deref();
         let overlay = active.map(|(index, playlist, choice)| cover_picker(ui, covers, frame, index, playlist, choice, open.max(0.01), armed == Some(playlist.id.as_str()), &mut action));
-        (div().w_full().h_full().child(page).child_opt(overlay), action, dl_action)
+        (div().w_full().h_full().child(page).child_opt(overlay).child_opt(sort_overlay), action, dl_action)
     }
 
     fn tile<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, i: usize, action: &mut LibraryAction) -> El<'a> {
