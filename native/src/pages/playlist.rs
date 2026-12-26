@@ -14,8 +14,9 @@ use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Reorder, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use mochy_core::library::{EntityStat, LibrarySnapshot};
+use mochy_core::playlist_analytics::{AttributionMode, PlaylistAnalytics};
 use mochy_core::youtube::models::SongItem;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 const BENTO_GAP: f32 = 14.0;
 const CARD_RADIUS: f32 = 18.0;
@@ -55,14 +56,25 @@ pub const SORTS: [&str; 8] = [
     "Liked",
 ];
 
-pub const FILTERS: [&str; 6] = [
+pub const FILTERS: [&str; 7] = [
     "All",
     "Liked",
+    "Offline",
     "Unplayed",
     "Played",
     "< 3 min",
     "> 4 min",
 ];
+
+pub struct UndoEntry {
+    pub label: String,
+    pub playlist_id: String,
+    pub playlist_name: String,
+    pub songs: Vec<SongItem>,
+    pub expires_at: std::time::Instant,
+}
+
+pub const UNDO_SECS: f32 = 7.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
@@ -70,6 +82,13 @@ pub enum ViewMode {
     Comfort,
     Compact,
     Masonry,
+    Pinterest,
+}
+
+impl ViewMode {
+    pub fn is_grid(self) -> bool {
+        matches!(self, Self::Masonry | Self::Pinterest)
+    }
 }
 
 #[derive(Default)]
@@ -80,9 +99,16 @@ pub struct PlaylistUiState {
     pub filter_open: bool,
     pub search_open: bool,
     pub view_mode: ViewMode,
+    pub horizontal_grid: bool,
     pub search: String,
     pub loading_more: bool,
     pub full_stats: bool,
+    pub analytics: Option<Box<PlaylistAnalytics>>,
+    pub analytics_loading: bool,
+    pub attribution: AttributionMode,
+    pub export_open: bool,
+    pub undo: Option<UndoEntry>,
+    pub visit_recorded_for: String,
     pub selecting: bool,
     pub selected: HashSet<String>,
     pub add_picker_open: bool,
@@ -90,6 +116,23 @@ pub struct PlaylistUiState {
 }
 
 impl PlaylistUiState {
+    pub fn push_undo(&mut self, label: String, playlist_id: String, playlist_name: String, songs: Vec<SongItem>) {
+        self.undo = Some(UndoEntry {
+            label,
+            playlist_id,
+            playlist_name,
+            songs,
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(UNDO_SECS as u64),
+        });
+    }
+
+    pub fn accept_analytics(&mut self, data: PlaylistAnalytics) {
+        self.analytics_loading = false;
+        if data.playlist_id == self.last_id {
+            self.analytics = Some(Box::new(data));
+        }
+    }
+
     pub fn reset_for(&mut self, pid: &str) {
         if self.last_id != pid {
             self.last_id = pid.to_string();
@@ -101,6 +144,9 @@ impl PlaylistUiState {
             self.search.clear();
             self.loading_more = false;
             self.full_stats = false;
+            self.analytics = None;
+            self.analytics_loading = false;
+            self.export_open = false;
             self.selecting = false;
             self.selected.clear();
             self.add_picker_open = false;
@@ -121,6 +167,15 @@ impl PlaylistUiState {
     }
 }
 
+pub struct AnalyticsRequest {
+    pub id: String,
+    pub songs: Vec<SongItem>,
+    pub created_at: Option<i64>,
+    pub rank: usize,
+    pub total_ranked: usize,
+    pub tier: String,
+}
+
 pub enum Action {
     None,
     Back,
@@ -134,143 +189,49 @@ pub enum Action {
     ToggleLike(SongItem),
     RowMenu(SongItem, Id, bool),
     LoadMore(String, String),
+    RequestAnalytics(Box<AnalyticsRequest>),
     // batch actions from multi-select mode
     QueueSongs(Vec<SongItem>),
     LikeSongs(Vec<SongItem>),
-    RemoveSongs(String, Vec<String>),
+    RemoveSongs(String, String, Vec<SongItem>),
+    UndoRemove(String, String, Vec<SongItem>),
     AddSongsToPlaylist(Vec<SongItem>, String, String),
     NewPlaylistWithSongs(Vec<SongItem>),
+    Export(String, Vec<SongItem>, &'static str),
+    RecordVisit(String),
 }
 
-// rich playlist stats computed directly from the existing LibrarySnapshot
+// lightweight summary stats computed on the fly for the compact hero + stats card
 struct PlaylistStats {
     total_tracks: usize,
     total_runtime_secs: i64,
     total_plays: usize,
     total_listen_ms: i64,
-    liked_count: usize,
-    played_count: usize,
-    avg_plays: f32,
-    avg_track_secs: i64,
-    shortest: Option<(String, i64)>,
-    longest: Option<(String, i64)>,
-    score: f32,
     last_played_at: Option<i64>,
-    first_played_at: Option<i64>,
-    most_played: Option<(SongItem, usize)>,
-    top_artists: Vec<(String, usize, usize)>,
-    top_albums: Vec<(String, usize, usize)>,
-    unique_artists: usize,
-    unique_albums: usize,
 }
 
 impl PlaylistStats {
-    fn compute(songs: &[SongItem], snap: Option<&LibrarySnapshot>, liked_ids: &HashSet<String>) -> Self {
+    fn compute(songs: &[SongItem], snap: Option<&LibrarySnapshot>, _liked_ids: &HashSet<String>) -> Self {
         let total_tracks = songs.len();
         let mut total_runtime_secs = 0i64;
-        let mut timed_tracks = 0usize;
-        let mut shortest: Option<(String, i64)> = None;
-        let mut longest: Option<(String, i64)> = None;
         let mut total_plays = 0usize;
         let mut total_listen_ms = 0i64;
-        let mut liked_count = 0usize;
-        let mut played_count = 0usize;
         let mut last_played_at: Option<i64> = None;
-        let mut first_played_at: Option<i64> = None;
-        let mut most_played: Option<(SongItem, usize)> = None;
-        let mut artist_map: HashMap<String, (usize, usize)> = HashMap::new();
-        let mut album_map: HashMap<String, (String, usize, usize)> = HashMap::new();
 
         for song in songs {
             if let Some(d) = song.duration.filter(|&d| d > 0) {
                 total_runtime_secs += d;
-                timed_tracks += 1;
-                if shortest.as_ref().is_none_or(|(_, s)| d < *s) {
-                    shortest = Some((song.title.clone(), d));
-                }
-                if longest.as_ref().is_none_or(|(_, l)| d > *l) {
-                    longest = Some((song.title.clone(), d));
-                }
             }
-            if liked_ids.contains(&song.id) {
-                liked_count += 1;
-            }
-            let st: Option<&EntityStat> = snap.and_then(|s| s.song_stats.get(&song.id));
-            let plays = st.map_or(0, |x| x.plays);
-            let listen_ms = st.map_or(0, |x| x.play_time_ms);
-            if plays > 0 {
-                played_count += 1;
-                total_plays += plays;
-                total_listen_ms += listen_ms;
-                if most_played.as_ref().is_none_or(|(_, best)| plays > *best) {
-                    most_played = Some((song.clone(), plays));
-                }
-            }
-            if let Some(lp) = st.and_then(|x| x.last_played_at) {
-                last_played_at = Some(last_played_at.map_or(lp, |cur| cur.max(lp)));
-            }
-            if let Some(fp) = st.and_then(|x| x.first_played_at) {
-                first_played_at = Some(first_played_at.map_or(fp, |cur| cur.min(fp)));
-            }
-            for artist in &song.artists {
-                let name = artist.name.trim();
-                if !name.is_empty() {
-                    let entry = artist_map.entry(name.to_string()).or_insert((0, 0));
-                    entry.0 += plays;
-                    entry.1 += 1;
-                }
-            }
-            if let Some(album) = &song.album {
-                let name = album.name.trim();
-                if !name.is_empty() {
-                    let entry = album_map.entry(name.to_lowercase()).or_insert_with(|| (name.to_string(), 0, 0));
-                    entry.1 += plays;
-                    entry.2 += 1;
+            if let Some(st) = snap.and_then(|s| s.song_stats.get(&song.id)) {
+                total_plays += st.plays;
+                total_listen_ms += st.play_time_ms;
+                if let Some(lp) = st.last_played_at {
+                    last_played_at = Some(last_played_at.map_or(lp, |cur| cur.max(lp)));
                 }
             }
         }
 
-        let unique_artists = artist_map.len();
-        let unique_albums = album_map.len();
-
-        let mut top_artists: Vec<(String, usize, usize)> = artist_map
-            .into_iter()
-            .map(|(name, (plays, tracks))| (name, plays, tracks))
-            .collect();
-        top_artists.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
-        top_artists.truncate(5);
-
-        let mut top_albums: Vec<(String, usize, usize)> = album_map
-            .into_iter()
-            .map(|(_, (name, plays, tracks))| (name, plays, tracks))
-            .collect();
-        top_albums.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
-        top_albums.truncate(5);
-
-        let avg_plays = if total_tracks > 0 { total_plays as f32 / total_tracks as f32 } else { 0.0 };
-        let avg_track_secs = if timed_tracks > 0 { total_runtime_secs / timed_tracks as i64 } else { 0 };
-        let score = mochy_core::library::rank_score(total_plays, total_listen_ms);
-
-        Self {
-            total_tracks,
-            total_runtime_secs,
-            total_plays,
-            total_listen_ms,
-            liked_count,
-            played_count,
-            avg_plays,
-            avg_track_secs,
-            shortest,
-            longest,
-            score,
-            last_played_at,
-            first_played_at,
-            most_played,
-            top_artists,
-            top_albums,
-            unique_artists,
-            unique_albums,
-        }
+        Self { total_tracks, total_runtime_secs, total_plays, total_listen_ms, last_played_at }
     }
 }
 
@@ -304,6 +265,7 @@ pub fn view<'a>(
     profile_name: &str,
     snap: Option<&LibrarySnapshot>,
     liked_ids: &HashSet<String>,
+    downloaded_ids: &HashSet<String>,
     playing: Option<&str>,
     sounding: bool,
     drag: &Reorder,
@@ -315,27 +277,54 @@ pub fn view<'a>(
     let pid = pid_str.to_string();
     state.reset_for(pid_str);
 
+    // clear expired 7-second undo banner automatically
+    if state.undo.as_ref().is_some_and(|u| std::time::Instant::now() >= u.expires_at) {
+        state.undo = None;
+    }
+
     let collection = loaded.and_then(|r| r.as_ref().ok());
     let all_songs = collection.map_or(&[][..], |c| c.songs.as_slice());
     let stats = PlaylistStats::compute(all_songs, snap, liked_ids);
     let rank_stat = snap.and_then(|s| s.playlist_stats.get(pid_str)).filter(|st| st.rank > 0);
+    let activity = snap.and_then(|s| s.playlist_activity.get(pid_str));
     let title = collection.map_or(opened.title.as_str(), |c| c.title.as_str());
 
-    // dedicated full stats screen when user clicks the compact stats card
+    // dedicated full stats screen powered by the core PlaylistAnalytics engine
     if state.full_stats {
         let mut action = Action::None;
         let back_to_pl = id("pl-stats-back");
         if ui.clicked(back_to_pl) {
             state.full_stats = false;
         }
+        if ui.clicked(id("pl-attr-frac")) {
+            state.attribution = AttributionMode::Fractional;
+        }
+        if ui.clicked(id("pl-attr-prim")) {
+            state.attribution = AttributionMode::Primary;
+        }
+        if ui.clicked(id("pl-attr-full")) {
+            state.attribution = AttributionMode::Full;
+        }
+        let total_ranked = snap.map_or(0, |s| s.playlist_stats.values().filter(|st| st.rank > 0).count());
+        if state.analytics.is_none() && !state.analytics_loading && !all_songs.is_empty() {
+            action = Action::RequestAnalytics(Box::new(AnalyticsRequest {
+                id: pid.clone(),
+                songs: all_songs.to_vec(),
+                created_at: collection.and_then(|c| c.created_at),
+                rank: rank_stat.map_or(0, |r| r.rank),
+                total_ranked,
+                tier: rank_stat.map(|r| r.tier.clone()).unwrap_or_default(),
+            }));
+        }
         let view = build_full_stats_screen(
             ui,
             covers,
             frame,
             title,
-            &stats,
-            rank_stat,
-            collection.and_then(|c| c.created_at),
+            state.analytics.as_deref(),
+            activity,
+            state.analytics_loading,
+            state.attribution,
             back_to_pl,
             &mut action,
         );
@@ -352,6 +341,17 @@ pub fn view<'a>(
     }
     if ui.clicked(id("pl-stats-card")) {
         state.full_stats = true;
+        let total_ranked = snap.map_or(0, |s| s.playlist_stats.values().filter(|st| st.rank > 0).count());
+        if !all_songs.is_empty() {
+            action = Action::RequestAnalytics(Box::new(AnalyticsRequest {
+                id: pid.clone(),
+                songs: all_songs.to_vec(),
+                created_at: collection.and_then(|c| c.created_at),
+                rank: rank_stat.map_or(0, |r| r.rank),
+                total_ranked,
+                tier: rank_stat.map(|r| r.tier.clone()).unwrap_or_default(),
+            }));
+        }
     }
 
     // prune selected IDs that are no longer present
@@ -364,9 +364,17 @@ pub fn view<'a>(
     let search_open_id = id("pl-search-open");
     let search_clear_id = id("pl-search-clear");
     let filter_btn_id = id("pl-filter-btn");
+    let export_btn_id = id("pl-export-btn");
+    let export_m3u_id = id("pl-export-m3u");
+    let export_pls_id = id("pl-export-pls");
+    let export_csv_id = id("pl-export-csv");
+    let undo_btn_id = id("pl-undo-btn");
+    let undo_close_id = id("pl-undo-close");
     let view_comfort_id = id("pl-view-comfort");
     let view_compact_id = id("pl-view-compact");
     let view_masonry_id = id("pl-view-masonry");
+    let view_pinterest_id = id("pl-view-pinterest");
+    let dir_toggle_id = id("pl-grid-dir");
 
     if ui.clicked(search_open_id) {
         state.search_open = true;
@@ -378,6 +386,28 @@ pub fn view<'a>(
     if ui.clicked(filter_btn_id) {
         state.filter_open = !state.filter_open;
     }
+    if ui.clicked(export_btn_id) {
+        state.export_open = !state.export_open;
+    }
+    if !all_songs.is_empty() && state.export_open {
+        if ui.clicked(export_m3u_id) {
+            state.export_open = false;
+            action = Action::Export(title.to_string(), all_songs.to_vec(), "m3u");
+        } else if ui.clicked(export_pls_id) {
+            state.export_open = false;
+            action = Action::Export(title.to_string(), all_songs.to_vec(), "pls");
+        } else if ui.clicked(export_csv_id) {
+            state.export_open = false;
+            action = Action::Export(title.to_string(), all_songs.to_vec(), "csv");
+        }
+    }
+    if ui.clicked(undo_close_id) {
+        state.undo = None;
+    } else if ui.clicked(undo_btn_id) {
+        if let Some(u) = state.undo.take() {
+            action = Action::UndoRemove(u.playlist_id, u.playlist_name, u.songs);
+        }
+    }
     if ui.clicked(view_comfort_id) {
         state.view_mode = ViewMode::Comfort;
     }
@@ -386,6 +416,12 @@ pub fn view<'a>(
     }
     if ui.clicked(view_masonry_id) {
         state.view_mode = ViewMode::Masonry;
+    }
+    if ui.clicked(view_pinterest_id) {
+        state.view_mode = ViewMode::Pinterest;
+    }
+    if state.view_mode.is_grid() && ui.clicked(dir_toggle_id) {
+        state.horizontal_grid = !state.horizontal_grid;
     }
     for i in 0..FILTERS.len() {
         if ui.clicked(id_at("pl-filter-chip", i)) {
@@ -423,10 +459,11 @@ pub fn view<'a>(
             let plays = snap.and_then(|x| x.song_stats.get(&s.id)).map_or(0, |x| x.plays);
             match state.filter {
                 1 => liked_ids.contains(&s.id),
-                2 => plays == 0,
-                3 => plays > 0,
-                4 => s.duration.is_some_and(|d| d > 0 && d < 180),
-                5 => s.duration.is_some_and(|d| d > 240),
+                2 => downloaded_ids.contains(&s.id) || s.source.as_deref().is_some_and(|src| src.starts_with("local:")),
+                3 => plays == 0,
+                4 => plays > 0,
+                5 => s.duration.is_some_and(|d| d > 0 && d < 180),
+                6 => s.duration.is_some_and(|d| d > 240),
                 _ => true,
             }
         })
@@ -508,8 +545,14 @@ pub fn view<'a>(
             } else if ui.clicked(batch_like_id) {
                 action = Action::LikeSongs(selected_songs.clone());
             } else if editable && ui.clicked(batch_remove_id) {
-                let ids: Vec<String> = selected_songs.iter().map(|s| s.id.clone()).collect();
-                action = Action::RemoveSongs(pid.clone(), ids);
+                let count = selected_songs.len();
+                let label = if count == 1 {
+                    format!("Removed \u{201c}{}\u{201d}", selected_songs[0].title)
+                } else {
+                    format!("Removed {count} tracks")
+                };
+                state.push_undo(label, pid.clone(), title.to_string(), selected_songs.clone());
+                action = Action::RemoveSongs(pid.clone(), title.to_string(), selected_songs.clone());
                 state.clear_selection();
             } else if ui.clicked(batch_add_id) {
                 state.add_picker_open = !state.add_picker_open;
@@ -535,7 +578,7 @@ pub fn view<'a>(
 
     let ordered_songs = || -> Vec<SongItem> { visible_indices.iter().map(|&i| all_songs[i].clone()).collect() };
     let can_reorder = editable
-        && state.view_mode != ViewMode::Masonry
+        && !state.view_mode.is_grid()
         && state.sort == 0
         && state.filter == 0
         && query.is_empty()
@@ -574,18 +617,17 @@ pub fn view<'a>(
         action = Action::PlaylistMenu(more_id, true);
     }
 
-    // responsive split & auto-fitted cover size so left column NEVER needs a scrollbar
+    // responsive split: only side-by-side when both width AND height fit cleanly with zero clipping
     let usable = (frame.width - frame.content_x - frame.gutter).max(260.0);
-    let split = usable >= 860.0;
+    let split = usable >= 860.0 && area.h >= 540.0;
     let left_w = if split { (usable * 0.32).clamp(306.0, 352.0) } else { usable };
-    let avail_h = (area.h - frame.top - frame.bottom).max(400.0);
+    let avail_h = (area.h - frame.top - frame.bottom).max(360.0);
     let cover_size = if split {
         let by_width = left_w - CARD_PAD * 2.0 - 44.0;
-        // reserve space for stats card (~166px) + gap (14px) + hero chrome (~242px)
-        let by_height = (avail_h - 422.0).max(120.0);
-        by_width.min(by_height).clamp(120.0, 224.0)
+        let by_height = (avail_h - 422.0).max(112.0);
+        by_width.min(by_height).clamp(112.0, 224.0)
     } else {
-        160.0
+        156.0
     };
 
     // metadata strings
@@ -625,6 +667,7 @@ pub fn view<'a>(
         n if stats.total_runtime_secs > 0 => format!("{n} tracks · {runtime_str}"),
         n => format!("{n} tracks"),
     };
+    let created_line = collection.and_then(|c| c.created_at).map(|ts| format!("Created {}", epoch_ms_full_date(ts)));
 
     let playing_here = all_songs.iter().any(|s| Some(s.id.as_str()) == playing);
     let sounding_here = playing_here && sounding;
@@ -703,17 +746,19 @@ pub fn view<'a>(
         .child(icon("arrowLeft", 12.0, TEXT))
         .child(text("Back", bold(12.0, TEXT)));
 
-    let hero_card = col()
+    let hero_base = col()
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.86))
         .stroke(1.0, BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD, CARD_PAD, CARD_PAD)
-        .justify_between()
-        .align_center()
-        .child(
+        .align_center();
+    let hero_card = if split {
+        hero_base.grow(1.0).min_h(0.0).justify_between()
+    } else {
+        hero_base.no_shrink().gap(12.0)
+    }
+    .child(
             row()
                 .w_full()
                 .align_center()
@@ -755,12 +800,13 @@ pub fn view<'a>(
                 )
                 .child(text(meta_line, font(11.5, TEXT_SECONDARY)))
                 .child(text(count_line, font(11.5, TEXT_TERTIARY)))
+                .child_opt(created_line.map(|line| text(line, font(10.5, TEXT_TERTIARY))))
                 .child_if(is_mirrored, || text("Synced read-only from your device", font(10.5, TEXT_TERTIARY))),
         )
         .child(actions_row);
 
     // compact metric card anchored flush to the bottom of the left column
-    let compact_stats_card = build_compact_stats_card(ui, &stats, rank_stat);
+    let compact_stats_card = build_compact_stats_card(ui, &stats, rank_stat, activity);
 
     // unified STICKY toolbar inside the right Tracks bento card
     let show_search = state.search_open || !state.search.is_empty();
@@ -825,6 +871,131 @@ pub fn view<'a>(
         .child(text(if state.selecting { "Done" } else { "Select" }, bold(12.0, if state.selecting { ACCENT_INK } else { TEXT })));
 
     let is_filtered = !query.is_empty() || state.filter != 0;
+    let e_lit = hover(ui, export_btn_id);
+    let export_btn = row()
+        .id(export_btn_id)
+        .h(32.0)
+        .px(10.0)
+        .gap(5.0)
+        .no_shrink()
+        .radius(16.0)
+        .align_center()
+        .bg(if state.export_open { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(0.65 + 0.35 * e_lit) })
+        .stroke(1.0, BORDER_SUBTLE)
+        .child(icon("download", 12.0, if state.export_open { ACCENT } else { TEXT_SECONDARY }))
+        .child(text("Export", bold(11.5, if state.export_open { ACCENT } else { TEXT }).lines(1)));
+
+    let export_strip = if state.export_open && !all_songs.is_empty() {
+        let m3u_lit = hover(ui, export_m3u_id);
+        let pls_lit = hover(ui, export_pls_id);
+        let csv_lit = hover(ui, export_csv_id);
+        Some(
+            row()
+                .w_full()
+                .no_shrink()
+                .gap(8.0)
+                .wrap()
+                .align_center()
+                .child(text("Export playlist as:", font(11.0, TEXT_TERTIARY)))
+                .child(
+                    row()
+                        .id(export_m3u_id)
+                        .h(26.0)
+                        .px(12.0)
+                        .no_shrink()
+                        .radius(13.0)
+                        .center()
+                        .bg(ACCENT.with_alpha(0.16 + 0.14 * m3u_lit))
+                        .stroke(1.0, ACCENT.with_alpha(0.4))
+                        .child(text("M3U8 (.m3u8)", bold(11.0, ACCENT))),
+                )
+                .child(
+                    row()
+                        .id(export_pls_id)
+                        .h(26.0)
+                        .px(12.0)
+                        .no_shrink()
+                        .radius(13.0)
+                        .center()
+                        .bg(SURFACE_HOVER.with_alpha(0.7 + 0.3 * pls_lit))
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .child(text("PLS (.pls)", bold(11.0, TEXT))),
+                )
+                .child(
+                    row()
+                        .id(export_csv_id)
+                        .h(26.0)
+                        .px(12.0)
+                        .no_shrink()
+                        .radius(13.0)
+                        .center()
+                        .bg(SURFACE_HOVER.with_alpha(0.7 + 0.3 * csv_lit))
+                        .stroke(1.0, BORDER_SUBTLE)
+                        .child(text("CSV (.csv)", bold(11.0, TEXT))),
+                ),
+        )
+    } else {
+        None
+    };
+
+    // 7-second Undo alert banner with shrinking countdown progress bar
+    let undo_banner = state.undo.as_ref().map(|u| {
+        let rem = u.expires_at.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
+        let frac = (rem / UNDO_SECS).clamp(0.0, 1.0);
+        let secs_left = rem.ceil() as usize;
+        let u_lit = hover(ui, undo_btn_id);
+        let c_lit = hover(ui, undo_close_id);
+        col()
+            .w_full()
+            .no_shrink()
+            .radius(12.0)
+            .clip()
+            .bg(Color::hex(0x232329))
+            .stroke(1.0, ACCENT.with_alpha(0.42))
+            .child(
+                row()
+                    .w_full()
+                    .pad(8.0, 12.0, 8.0, 12.0)
+                    .align_center()
+                    .justify_between()
+                    .gap(10.0)
+                    .child(text(format!("{} ({secs_left}s)", u.label), font(12.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .no_shrink()
+                            .align_center()
+                            .child(
+                                row()
+                                    .id(undo_btn_id)
+                                    .h(26.0)
+                                    .px(12.0)
+                                    .radius(13.0)
+                                    .center()
+                                    .bg(ACCENT.with_alpha(0.90 + 0.10 * u_lit))
+                                    .child(text("Undo", bold(11.5, ACCENT_INK))),
+                            )
+                            .child(
+                                row()
+                                    .id(undo_close_id)
+                                    .size(24.0, 24.0)
+                                    .radius(12.0)
+                                    .center()
+                                    .bg(SURFACE_HOVER.with_alpha(0.5 + 0.5 * c_lit))
+                                    .child(icon("close", 11.0, TEXT_SECONDARY)),
+                            ),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .h(3.0)
+                    .bg(Color::WHITE.with_alpha(0.08))
+                    .child_if(frac > 0.005, || div().grow(frac).h(3.0).bg(ACCENT))
+                    .child_if(frac < 0.995, || div().grow((1.0 - frac).max(0.001)).h(3.0)),
+            )
+    });
+
     let toolbar_row_1 = row()
         .w_full()
         .no_shrink()
@@ -845,10 +1016,10 @@ pub fn view<'a>(
                     font(12.0, TEXT_TERTIARY),
                 )),
         )
-        .child(row().gap(8.0).align_center().child(search_widget).child(filter_btn));
+        .child(row().gap(8.0).align_center().child(search_widget).child(filter_btn).child(export_btn));
 
-    // Row 2: Sort pills (with clear active direction arrow) + View density option
-    let mut sort_pills = row().grow(1.0).min_w(0.0).gap(6.0).wrap().align_center();
+    // Row 2: Sort pills (single-line horizontal scroll on narrow widths so toolbar height stays stable) + view switcher
+    let mut sort_pills = row().grow(1.0).min_w(0.0).gap(6.0).scroll_x(id("pl-sort-strip")).align_center();
     for (i, label) in SORTS.iter().enumerate() {
         let chip_id = id_at("pl-sort-chip", i);
         let lit = hover(ui, chip_id);
@@ -863,11 +1034,12 @@ pub fn view<'a>(
                 .id(chip_id)
                 .h(26.0)
                 .px(11.0)
+                .no_shrink()
                 .radius(13.0)
                 .center()
                 .bg(if active { ACCENT } else { Color::WHITE.with_alpha(0.05 + 0.06 * lit) })
                 .stroke(1.0, if active { ACCENT } else { BORDER_SUBTLE })
-                .child(text(display, if active { bold(11.0, ACCENT_INK) } else { font(11.0, TEXT_SECONDARY.lerp(TEXT, lit)) })),
+                .child(text(display, if active { bold(11.0, ACCENT_INK).lines(1) } else { font(11.0, TEXT_SECONDARY.lerp(TEXT, lit)).lines(1) })),
         );
     }
 
@@ -893,7 +1065,29 @@ pub fn view<'a>(
         .stroke(1.0, BORDER_SUBTLE)
         .child(view_seg(ui, view_comfort_id, "list", ViewMode::Comfort))
         .child(view_seg(ui, view_compact_id, "swap", ViewMode::Compact))
-        .child(view_seg(ui, view_masonry_id, "grid", ViewMode::Masonry));
+        .child(view_seg(ui, view_masonry_id, "grid", ViewMode::Masonry))
+        .child(view_seg(ui, view_pinterest_id, "sparkles", ViewMode::Pinterest));
+
+    let dir_lit = hover(ui, dir_toggle_id);
+    let right_controls = row()
+        .gap(6.0)
+        .no_shrink()
+        .align_center()
+        .child_if(state.view_mode.is_grid(), || {
+            row()
+                .id(dir_toggle_id)
+                .h(28.0)
+                .px(9.0)
+                .gap(4.0)
+                .no_shrink()
+                .radius(14.0)
+                .align_center()
+                .bg(if state.horizontal_grid { PILL_ACTIVE } else { Color::WHITE.with_alpha(0.05 + 0.06 * dir_lit) })
+                .stroke(1.0, if state.horizontal_grid { ACCENT.with_alpha(0.45) } else { BORDER_SUBTLE })
+                .child(icon(if state.horizontal_grid { "arrowRight" } else { "chevron" }, 11.0, if state.horizontal_grid { ACCENT } else { TEXT_SECONDARY }))
+                .child(text(if state.horizontal_grid { "Horiz" } else { "Vert" }, bold(10.5, if state.horizontal_grid { ACCENT } else { TEXT_SECONDARY })))
+        })
+        .child(view_switcher);
 
     let toolbar_row_2 = row()
         .w_full()
@@ -902,7 +1096,7 @@ pub fn view<'a>(
         .justify_between()
         .gap(10.0)
         .child(sort_pills)
-        .child(view_switcher);
+        .child(right_controls);
 
     let filter_strip = if state.filter_open {
         let mut strip = row().w_full().no_shrink().gap(6.0).wrap().align_center().child(text("Filter:", font(11.0, TEXT_TERTIARY)).margin(0.0, 4.0, 0.0, 2.0));
@@ -1047,12 +1241,28 @@ pub fn view<'a>(
         .gap(10.0)
         .child(toolbar_row_1)
         .child(toolbar_row_2)
+        .child_opt(export_strip)
         .child_opt(filter_strip)
-        .child_opt(batch_bar);
+        .child_opt(batch_bar)
+        .child_opt(undo_banner);
 
     let list_id = id("pl-rows");
-    let right_inner_w = if split { (usable - left_w - BENTO_GAP - 28.0).max(240.0) } else { (usable - 28.0).max(240.0) };
-    let scroll_list = if state.view_mode == ViewMode::Masonry {
+    let right_inner_w = ui
+        .rect(list_id)
+        .map(|r| (r.w - 28.0).max(200.0))
+        .unwrap_or_else(|| if split { (usable - left_w - BENTO_GAP - 28.0).max(240.0) } else { (usable - 28.0).max(240.0) });
+    let toolbar_h = 97.0
+        + if state.filter_open { 34.0 } else { 0.0 }
+        + if state.selecting { 50.0 } else { 0.0 }
+        + if state.selecting && state.add_picker_open { 46.0 } else { 0.0 };
+    // use the actual laid-out viewport height from the previous frame so rows always fill 100% cleanly at any size
+    let fallback_h = (area.h - frame.top - frame.bottom - toolbar_h - 24.0).max(240.0);
+    let right_inner_h = ui
+        .rect(list_id)
+        .map(|r| r.h)
+        .filter(|&h| h > 80.0)
+        .unwrap_or(fallback_h);
+    let scroll_list = if state.view_mode.is_grid() {
         build_masonry_scroll(
             ui,
             covers,
@@ -1063,6 +1273,8 @@ pub fn view<'a>(
             state.filter,
             is_liked,
             editable,
+            state.view_mode == ViewMode::Pinterest,
+            state.horizontal_grid,
             state.selecting,
             &mut state.selected,
             snap,
@@ -1071,7 +1283,7 @@ pub fn view<'a>(
             liked_ids,
             list_id,
             right_inner_w,
-            area.h,
+            right_inner_h,
             &pid,
             state.loading_more,
             &mut action,
@@ -1103,10 +1315,8 @@ pub fn view<'a>(
         )
     };
 
-    let tracks_card = col()
+    let tracks_card_base = col()
         .w_full()
-        .h_full()
-        .min_h(0.0)
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.84))
         .stroke(1.0, BORDER_SUBTLE)
@@ -1114,6 +1324,11 @@ pub fn view<'a>(
         .child(sticky_toolbar)
         .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE))
         .child(scroll_list);
+    let tracks_card = if split {
+        tracks_card_base.h_full().min_h(0.0)
+    } else {
+        tracks_card_base.h((area.h * 0.68).max(380.0)).no_shrink()
+    };
 
     if split {
         // left column has NO scrollbar and fills exact same height as right card
@@ -1148,7 +1363,12 @@ pub fn view<'a>(
 }
 
 // compact 2x2 metric card with subtle icons and crisp typographic hierarchy
-fn build_compact_stats_card<'a>(ui: &mut Ui, stats: &PlaylistStats, rank_stat: Option<&EntityStat>) -> El<'a> {
+fn build_compact_stats_card<'a>(
+    ui: &mut Ui,
+    stats: &PlaylistStats,
+    rank_stat: Option<&EntityStat>,
+    activity: Option<&mochy_core::library::PlaylistActivity>,
+) -> El<'a> {
     let card_id = id("pl-stats-card");
     let lit = hover(ui, card_id);
     let press = bounce(ui, card_id, 1.0, 0.985);
@@ -1234,36 +1454,33 @@ fn build_compact_stats_card<'a>(ui: &mut Ui, stats: &PlaylistStats, rank_stat: O
                 .child(tile("clock", "LISTENING TIME", mochy_core::stats::format_short_duration(stats.total_listen_ms), false))
                 .child(tile("music", "LAST PLAYED", last_str, false)),
         )
+        .child_opt(activity.filter(|ac| ac.visits > 0 || ac.in_playlist_plays > 0).map(|ac| {
+            row()
+                .w_full()
+                .justify_between()
+                .pad(2.0, 2.0, 0.0, 2.0)
+                .child(text(format!("{} visits", format_num(ac.visits)), font(10.5, TEXT_TERTIARY)))
+                .child(text(format!("{} played here", format_num(ac.in_playlist_plays)), font(10.5, TEXT_TERTIARY)))
+        }))
 }
 
-// dedicated full playlist stats screen rendered in-place with spacious bento cards
+// dedicated full playlist analytics screen powered by mochy_core::playlist_analytics
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn build_full_stats_screen<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
     frame: &Frame,
     title: &'a str,
-    stats: &PlaylistStats,
-    rank_stat: Option<&EntityStat>,
-    created_at: Option<i64>,
+    analytics: Option<&PlaylistAnalytics>,
+    activity: Option<&mochy_core::library::PlaylistActivity>,
+    loading: bool,
+    attribution: AttributionMode,
     back_id: Id,
     action: &mut Action,
 ) -> El<'a> {
-    let now = mochy_core::stats::now_epoch_ms();
-    let liked_pct = if stats.total_tracks > 0 {
-        (stats.liked_count as f32 / stats.total_tracks as f32 * 100.0).round() as usize
-    } else {
-        0
-    };
-    let heard_ratio = if stats.total_tracks > 0 {
-        (stats.played_count as f32 / stats.total_tracks as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let heard_pct = (heard_ratio * 100.0).round() as usize;
-    let last_str = stats.last_played_at.map(|t| mochy_core::stats::format_relative_time(t, now)).unwrap_or_else(|| "—".into());
-    let first_str = stats.first_played_at.map(|t| mochy_core::stats::format_relative_time(t, now)).unwrap_or_else(|| "—".into());
-    let created_str = created_at.map(epoch_ms_month_year).unwrap_or_else(|| "—".into());
+    let usable = (frame.width - frame.content_x - frame.gutter).max(260.0);
+    let wide = usable >= 780.0;
 
     let back_lit = hover(ui, back_id);
     let back_btn = row()
@@ -1271,44 +1488,21 @@ fn build_full_stats_screen<'a>(
         .h(34.0)
         .px(14.0)
         .gap(7.0)
+        .no_shrink()
         .radius(17.0)
         .align_center()
         .bg(SURFACE.lerp(SURFACE_HOVER, back_lit))
         .stroke(1.0, BORDER_SUBTLE)
         .child(icon("arrowLeft", 13.0, TEXT))
-        .child(text("Back to playlist", bold(13.0, TEXT)));
-
-    let metric_card = |label: &'static str, value: String, sub_label: String, hi: bool| -> El<'a> {
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .h(104.0)
-            .justify_center()
-            .radius(CARD_RADIUS)
-            .bg(if hi { ACCENT.with_alpha(0.11) } else { SURFACE.with_alpha(0.88) })
-            .stroke(1.0, if hi { ACCENT.with_alpha(0.32) } else { BORDER_SUBTLE })
-            .pad(16.0, 18.0, 16.0, 18.0)
-            .gap(4.0)
-            .child(text(label, font(10.5, TEXT_TERTIARY).lines(1)))
-            .child(text(value, bold(24.0, if hi { ACCENT } else { TEXT }).lines(1)))
-            .child(text(sub_label, font(11.5, TEXT_SECONDARY).lines(1)))
-    };
-
-    let kv = |label: &'static str, value: String| -> El<'a> {
-        row()
-            .w_full()
-            .h(30.0)
-            .align_center()
-            .justify_between()
-            .child(text(label, font(12.5, TEXT_SECONDARY)))
-            .child(text(value, bold(12.5, TEXT).lines(1)))
-    };
+        .child(text("Back to playlist", bold(13.0, TEXT).lines(1)));
 
     let header = row()
         .w_full()
+        .no_shrink()
         .align_center()
         .justify_between()
         .gap(12.0)
+        .wrap()
         .child(
             row()
                 .gap(14.0)
@@ -1317,201 +1511,673 @@ fn build_full_stats_screen<'a>(
                 .child(
                     col()
                         .gap(2.0)
-                        .child(text("FULL PLAYLIST STATS", font(10.5, ACCENT)))
+                        .child(text("PLAYLIST ANALYTICS", font(10.5, ACCENT).lines(1)))
                         .child(text_raw(title, bold(22.0, TEXT).lines(1))),
                 ),
         )
-        .child_opt(rank_stat.map(|rs| {
+        .child_opt(analytics.filter(|a| a.rank > 0).map(|a| {
+            let pct_label = a.percentile.map(|p| format!("Top {:.0}%", p.max(1.0))).unwrap_or_default();
             row()
                 .h(32.0)
                 .px(14.0)
+                .no_shrink()
                 .radius(16.0)
                 .align_center()
                 .bg(ACCENT.with_alpha(0.16))
                 .stroke(1.0, ACCENT.with_alpha(0.38))
-                .child(text(format!("#{} · {} Tier", rs.rank, rs.tier), bold(12.5, ACCENT)))
+                .child(text(
+                    if pct_label.is_empty() {
+                        format!("#{} of {} · {} Tier", a.rank, a.total_ranked_playlists, a.tier)
+                    } else {
+                        format!("#{} of {} · {} · {}", a.rank, a.total_ranked_playlists, a.tier, pct_label)
+                    },
+                    bold(12.0, ACCENT).lines(1),
+                ))
         }));
 
-    let top_metrics = row()
-        .w_full()
-        .gap(BENTO_GAP)
-        .child(metric_card(
-            "PLAYLIST RANK",
-            match rank_stat {
-                Some(rs) => format!("#{}", rs.rank),
-                None => "—".into(),
-            },
-            match rank_stat {
-                Some(rs) => format!("{} Tier overall", rs.tier),
-                None => "Local & synced playlists".into(),
-            },
-            rank_stat.is_some(),
-        ))
-        .child(metric_card("AFFINITY SCORE", format!("{:.1}", stats.score), format!("{:.1} avg plays/track", stats.avg_plays), false))
-        .child(metric_card("TOTAL PLAYS", format_num(stats.total_plays), format!("{} tracks heard", stats.played_count), false))
-        .child(metric_card("LISTENING TIME", mochy_core::stats::format_short_duration(stats.total_listen_ms), format!("{} runtime", format_runtime(stats.total_runtime_secs)), false));
+    let Some(a) = analytics else {
+        return col()
+            .scroll_y(id("pl-full-stats-scroll"))
+            .w_full()
+            .h_full()
+            .gap(BENTO_GAP)
+            .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
+            .child(header)
+            .child(
+                row()
+                    .w_full()
+                    .h(180.0)
+                    .radius(CARD_RADIUS)
+                    .bg(SURFACE.with_alpha(0.86))
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .center()
+                    .child(text(
+                        if loading { "Computing playlist analytics…" } else { "No analytics available yet." },
+                        font(13.5, TEXT_SECONDARY),
+                    )),
+            );
+    };
 
-    let overview_card = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .radius(CARD_RADIUS)
-        .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
-        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
-        .gap(4.0)
-        .child(text("Overview & Diversity", bold(14.5, TEXT)).margin(0.0, 0.0, 6.0, 0.0))
-        .child(kv("Total tracks", format_num(stats.total_tracks)))
-        .child(kv("Liked tracks", format!("{} ({}%)", stats.liked_count, liked_pct)))
-        .child(kv("Unique artists", format_num(stats.unique_artists)))
-        .child(kv("Unique albums", format_num(stats.unique_albums)))
-        .child(kv("Average track length", clock(stats.avg_track_secs)))
-        .child(kv(
-            "Longest track",
-            stats.longest.as_ref().map(|(t, d)| format!("{} ({})", t, clock(*d))).unwrap_or_else(|| "—".into()),
-        ))
-        .child(kv(
-            "Shortest track",
-            stats.shortest.as_ref().map(|(t, d)| format!("{} ({})", t, clock(*d))).unwrap_or_else(|| "—".into()),
-        ));
+    let now = mochy_core::stats::now_epoch_ms();
+    let last_str = a.last_played_at.map(|t| mochy_core::stats::format_relative_time(t, now)).unwrap_or_else(|| "—".into());
+    let first_str = a.first_played_at.map(|t| mochy_core::stats::format_relative_time(t, now)).unwrap_or_else(|| "—".into());
+    let created_str = a.created_at.map(epoch_ms_full_date).unwrap_or_else(|| "—".into());
+    let actual_pct = if a.total_listen_ms > 0 {
+        ((a.actual_listen_ms as f32 / a.total_listen_ms as f32) * 100.0).round() as usize
+    } else {
+        0
+    };
 
-    let coverage_card = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .radius(CARD_RADIUS)
-        .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
-        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
-        .gap(10.0)
-        .child(text("Coverage & Timeline", bold(14.5, TEXT)))
-        .child(
+    let metric_card = |label: &'static str, value: String, sub_label: String, hi: bool| -> El<'a> {
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h(108.0)
+            .justify_center()
+            .radius(CARD_RADIUS)
+            .bg(if hi { ACCENT.with_alpha(0.11) } else { SURFACE.with_alpha(0.88) })
+            .stroke(1.0, if hi { ACCENT.with_alpha(0.32) } else { BORDER_SUBTLE })
+            .pad(14.0, 16.0, 14.0, 16.0)
+            .gap(4.0)
+            .child(text(label, font(10.0, TEXT_TERTIARY).lines(1)))
+            .child(text(value, bold(22.0, if hi { ACCENT } else { TEXT }).lines(1)))
+            .child(text(sub_label, font(11.0, TEXT_SECONDARY).lines(1)))
+    };
+
+    let top_metrics = if wide {
+        row()
+            .w_full()
+            .no_shrink()
+            .gap(BENTO_GAP)
+            .child(metric_card(
+                "PLAYLIST RANK",
+                if a.rank > 0 { format!("#{} of {}", a.rank, a.total_ranked_playlists) } else { "—".into() },
+                if a.rank > 0 { format!("{} · {}", a.tier, a.tier_hint) } else { "Local & synced playlists".into() },
+                a.rank > 0,
+            ))
+            .child(metric_card("AFFINITY SCORE", format!("{:.1}", a.score), "√plays·18 + √min·12 + depth".into(), false))
+            .child(metric_card("TOTAL PLAYS", format_num(a.total_plays), format!("{} heard · {} unplayed", a.played_count, a.unplayed_tracks), false))
+            .child(metric_card(
+                "LISTENING TIME",
+                mochy_core::stats::format_short_duration(a.total_listen_ms),
+                format!("{} runtime · {actual_pct}% actual", format_runtime(a.total_runtime_secs)),
+                false,
+            ))
+    } else {
+        col()
+            .w_full()
+            .no_shrink()
+            .gap(BENTO_GAP)
+            .child(
+                row()
+                    .w_full()
+                    .gap(BENTO_GAP)
+                    .child(metric_card(
+                        "PLAYLIST RANK",
+                        if a.rank > 0 { format!("#{} of {}", a.rank, a.total_ranked_playlists) } else { "—".into() },
+                        if a.rank > 0 { format!("{} · {}", a.tier, a.tier_hint) } else { "Unranked".into() },
+                        a.rank > 0,
+                    ))
+                    .child(metric_card("AFFINITY SCORE", format!("{:.1}", a.score), "√plays·18 + √min·12 + depth".into(), false)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(BENTO_GAP)
+                    .child(metric_card("TOTAL PLAYS", format_num(a.total_plays), format!("{} heard · {} unplayed", a.played_count, a.unplayed_tracks), false))
+                    .child(metric_card(
+                        "LISTENING TIME",
+                        mochy_core::stats::format_short_duration(a.total_listen_ms),
+                        format!("{} runtime · {actual_pct}% actual", format_runtime(a.total_runtime_secs)),
+                        false,
+                    )),
+            )
+    };
+
+    let overview_card = {
+        let gauge = |label: &'static str, right_val: String, pct: f32, tint: Color| -> El<'a> {
+            let p = pct.clamp(0.0, 1.0);
             col()
                 .w_full()
-                .gap(7.0)
+                .gap(5.0)
                 .child(
                     row()
                         .w_full()
                         .justify_between()
-                        .child(text("Tracks played at least once", font(12.5, TEXT_SECONDARY)))
-                        .child(text(format!("{}/{} ({heard_pct}%)", stats.played_count, stats.total_tracks), bold(12.5, ACCENT))),
+                        .align_center()
+                        .child(text(label, font(11.5, TEXT_SECONDARY).lines(1)))
+                        .child(text(right_val, bold(11.5, TEXT).lines(1))),
                 )
                 .child(
                     row()
                         .w_full()
-                        .h(10.0)
-                        .radius(5.0)
-                        .bg(Color::WHITE.with_alpha(0.08))
+                        .h(8.0)
+                        .radius(4.0)
+                        .bg(Color::WHITE.with_alpha(0.07))
                         .clip()
-                        .child_if(heard_ratio > 0.005, || div().grow(heard_ratio).h(10.0).radius(5.0).bg(ACCENT))
-                        .child_if(heard_ratio < 0.995, || div().grow((1.0 - heard_ratio).max(0.001)).h(10.0)),
-                ),
-        )
-        .child(col().w_full().gap(2.0).child(kv("Last played", last_str)).child(kv("First played", first_str)).child(kv("Created", created_str)));
+                        .child_if(p > 0.005, || div().grow(p).h(8.0).radius(4.0).bg(tint))
+                        .child_if(p < 0.995, || div().grow((1.0 - p).max(0.001)).h(8.0)),
+                )
+        };
+        let chip = |k: &'static str, v: String| -> El<'a> {
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h(46.0)
+                .justify_center()
+                .radius(10.0)
+                .bg(Color::WHITE.with_alpha(0.035))
+                .stroke(1.0, BORDER_SUBTLE)
+                .pad(6.0, 10.0, 6.0, 10.0)
+                .gap(1.0)
+                .child(text(k, font(9.0, TEXT_TERTIARY).lines(1)))
+                .child(text(v, bold(12.5, TEXT).lines(1)))
+        };
+        let comp = a.avg_completion_pct.unwrap_or(0.0);
+        let short_s = a.shortest.as_ref().map(|(_, d)| clock(*d)).unwrap_or_else(|| "—".into());
+        let long_s = a.longest.as_ref().map(|(_, d)| clock(*d)).unwrap_or_else(|| "—".into());
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h(258.0)
+            .no_shrink()
+            .radius(CARD_RADIUS)
+            .bg(SURFACE.with_alpha(0.88))
+            .stroke(1.0, BORDER_SUBTLE)
+            .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+            .justify_between()
+            .child(
+                row()
+                    .w_full()
+                    .align_center()
+                    .justify_between()
+                    .child(text("Playlist Vitals", bold(14.0, TEXT)))
+                    .child(text(format!("{} tracks", a.total_tracks), font(11.0, TEXT_TERTIARY))),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(11.0)
+                    .child(gauge("Coverage", format!("{}/{} ({}%)", a.played_count, a.total_tracks, a.coverage_pct), a.coverage_pct as f32 / 100.0, ACCENT))
+                    .child(gauge("Artist diversity", format!("{} ({:.0}%)", a.unique_artists, a.artist_diversity_pct), a.artist_diversity_pct / 100.0, Color::hex(0x64d2ff)))
+                    .child(gauge("Avg completion", format!("{comp:.0}%"), comp / 100.0, Color::hex(0x30d158)))
+                    .child(gauge("Liked ratio", format!("{} ({}%)", a.liked_count, a.liked_pct), a.liked_pct as f32 / 100.0, Color::hex(0xff6b81))),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(7.0)
+                    .child(chip("ALBUMS", format_num(a.unique_albums)))
+                    .child(chip("PLAYS/TRK", format!("{:.2}", a.avg_plays_per_track)))
+                    .child(chip("AVG LEN", clock(a.avg_track_secs)))
+                    .child(chip("RANGE", format!("{short_s}–{long_s}"))),
+            )
+    };
 
-    let most_played_card = col()
+    // Interactive 14-day equalizer bar chart (right half, exact matching 258px height!)
+    let recent_days: Vec<&mochy_core::playlist_analytics::HeatmapDay> = a.heatmap.iter().rev().take(14).rev().collect();
+    let max_recent = recent_days.iter().map(|d| d.plays).max().unwrap_or(0).max(1) as f32;
+    let mut hovered_bar: Option<(usize, usize, i64)> = None;
+    let mut bars_row = row().w_full().h(132.0).gap(6.0).align_end();
+    for (i, d) in recent_days.iter().enumerate() {
+        let bid = id_at("pl-eq-bar", i);
+        let lit = hover(ui, bid);
+        if lit > 0.2 {
+            hovered_bar = Some((i, d.plays, d.listen_ms));
+        }
+        let h_frac = if d.plays == 0 { 0.0 } else { (d.plays as f32 / max_recent).clamp(0.08, 1.0) };
+        let bar_h = if d.plays == 0 { 6.0 } else { (h_frac * 124.0).round().max(10.0) };
+        let bar_col = if d.plays == 0 {
+            Color::WHITE.with_alpha(0.07 + 0.08 * lit)
+        } else {
+            ACCENT.with_alpha(0.55 + 0.45 * h_frac.max(lit))
+        };
+        bars_row = bars_row.child(
+            col()
+                .id(bid)
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .justify_end()
+                .align_center()
+                .child(div().w_full().h(bar_h).radius(6.0).bg(bar_col).scale(1.0 + 0.04 * lit)),
+        );
+    }
+    let bar_readout = match hovered_bar {
+        Some((_, p, ms)) if p > 0 => format!("{p} plays · {}", mochy_core::stats::format_short_duration(ms)),
+        Some(_) => "No plays that day".into(),
+        None => match (&a.most_active_day_label, a.most_active_day_plays) {
+            (Some(d), p) if p > 0 => format!("Peak: {d} ({p})"),
+            _ => "Hover a bar".into(),
+        },
+    };
+    let coverage_card = col()
         .grow(1.0)
         .min_w(0.0)
+        .h(258.0)
+        .no_shrink()
+        .radius(CARD_RADIUS)
+        .bg(SURFACE.with_alpha(0.88))
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+        .justify_between()
+        .child(
+            row()
+                .w_full()
+                .align_center()
+                .justify_between()
+                .gap(8.0)
+                .child(text("Last 14 Days", bold(14.0, TEXT)))
+                .child(text(bar_readout, bold(11.5, ACCENT).lines(1))),
+        )
+        .child(bars_row)
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .align_center()
+                .child(text(format!("{} active days · {:.1} avg/day", a.active_days, a.avg_plays_per_active_day), font(11.0, TEXT_SECONDARY).lines(1)))
+                .child(text(format!("Last {last_str} · Since {created_str}"), font(11.0, TEXT_TERTIARY).lines(1))),
+        );
+
+    // Full-width interactive 16-week Listening Activity Heatmap (zero empty right space!)
+    let max_day_plays = a.heatmap.iter().map(|d| d.plays).max().unwrap_or(0).max(1) as f32;
+    let mut hovered_hm: Option<(usize, i64)> = None;
+    let mut hm_cols = row().w_full().no_shrink().gap(5.0);
+    for (w_idx, week) in a.heatmap.chunks(7).enumerate() {
+        let mut wk = col().grow(1.0).min_w(0.0).gap(5.0);
+        for (d_idx, day) in week.iter().enumerate() {
+            let cid = id_at("pl-hm-cell", w_idx * 7 + d_idx);
+            let lit = hover(ui, cid);
+            if lit > 0.2 {
+                hovered_hm = Some((day.plays, day.listen_ms));
+            }
+            let level = if day.plays == 0 {
+                0.0
+            } else {
+                (day.plays as f32 / max_day_plays).clamp(0.20, 1.0)
+            };
+            let cell_color = if level == 0.0 {
+                Color::WHITE.with_alpha(0.055 + 0.08 * lit)
+            } else {
+                ACCENT.with_alpha((0.26 + 0.74 * level).min(1.0))
+            };
+            wk = wk.child(div().id(cid).w_full().h(16.0).no_shrink().radius(4.0).bg(cell_color).scale(1.0 + 0.10 * lit));
+        }
+        hm_cols = hm_cols.child(wk);
+    }
+    let hm_readout = match hovered_hm {
+        Some((0, _)) => "No plays on this day".into(),
+        Some((p, ms)) => format!("{p} plays · {}", mochy_core::stats::format_short_duration(ms)),
+        None => format!("First played {first_str} · Hover any day"),
+    };
+    let heatmap_card = col()
+        .w_full()
+        .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
         .stroke(1.0, BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .gap(12.0)
-        .child(text("Most Played Track", bold(14.5, TEXT)))
-        .child(match &stats.most_played {
-            Some((song, plays)) => {
+        .child(
+            row()
+                .w_full()
+                .align_center()
+                .justify_between()
+                .gap(8.0)
+                .wrap()
+                .child(row().gap(10.0).align_center().child(text("Listening Activity (16 Weeks)", bold(14.0, TEXT))).child(text(hm_readout, font(11.5, ACCENT).lines(1))))
+                .child(
+                    row()
+                        .gap(5.0)
+                        .align_center()
+                        .child(text("Less", font(10.5, TEXT_TERTIARY)))
+                        .child(div().size(10.0, 10.0).radius(3.0).bg(Color::WHITE.with_alpha(0.06)))
+                        .child(div().size(10.0, 10.0).radius(3.0).bg(ACCENT.with_alpha(0.32)))
+                        .child(div().size(10.0, 10.0).radius(3.0).bg(ACCENT.with_alpha(0.62)))
+                        .child(div().size(10.0, 10.0).radius(3.0).bg(ACCENT))
+                        .child(text("More", font(10.5, TEXT_TERTIARY))),
+                ),
+        )
+        .child(hm_cols);
+
+    // Interactive Listening Distribution bar (hover any slice!)
+    let top1_w = (a.top1_share_pct / 100.0).clamp(0.0, 1.0);
+    let top2_5_pct = (a.top5_share_pct - a.top1_share_pct).max(0.0);
+    let top2_5_w = (top2_5_pct / 100.0).clamp(0.0, 1.0);
+    let rest_w = (a.rest_share_pct / 100.0).clamp(0.0, 1.0);
+    let d1_lit = hover(ui, id("pl-dist-1"));
+    let d2_lit = hover(ui, id("pl-dist-2"));
+    let d3_lit = hover(ui, id("pl-dist-3"));
+    let dist_card = col()
+        .w_full()
+        .no_shrink()
+        .radius(CARD_RADIUS)
+        .bg(SURFACE.with_alpha(0.88))
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .align_center()
+                .justify_between()
+                .child(text("Listening Distribution", bold(14.0, TEXT)))
+                .child(text(
+                    if d1_lit > 0.2 {
+                        format!("Top 1 holds {:.0}% of all plays", a.top1_share_pct)
+                    } else if d2_lit > 0.2 {
+                        format!("Tracks 2–5 hold {:.0}% of all plays", top2_5_pct)
+                    } else if d3_lit > 0.2 {
+                        format!("Remaining tracks hold {:.0}% of plays", a.rest_share_pct)
+                    } else {
+                        "Hover a segment to inspect".into()
+                    },
+                    font(11.5, ACCENT).lines(1),
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(16.0)
+                .radius(8.0)
+                .bg(Color::WHITE.with_alpha(0.06))
+                .clip()
+                .child_if(top1_w > 0.005, || div().id(id("pl-dist-1")).grow(top1_w).h(16.0).bg(ACCENT.with_alpha(0.82 + 0.18 * d1_lit)))
+                .child_if(top2_5_w > 0.005, || div().id(id("pl-dist-2")).grow(top2_5_w).h(16.0).bg(Color::hex(0x64d2ff).with_alpha(0.68 + 0.32 * d2_lit)))
+                .child_if(rest_w > 0.005, || div().id(id("pl-dist-3")).grow(rest_w).h(16.0).bg(Color::WHITE.with_alpha(0.18 + 0.18 * d3_lit))),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .wrap()
+                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(ACCENT)).child(text(format!("Top 1: {:.0}%", a.top1_share_pct), font(11.5, TEXT_SECONDARY))))
+                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(Color::hex(0x64d2ff))).child(text(format!("Top 2–5: {:.0}%", top2_5_pct), font(11.5, TEXT_SECONDARY))))
+                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(Color::WHITE.with_alpha(0.28))).child(text(format!("Remaining: {:.0}%", a.rest_share_pct), font(11.5, TEXT_SECONDARY)))),
+        );
+
+    // Symmetrical 148px Most Played & Most Skipped cards
+    let most_played_card = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(148.0)
+        .no_shrink()
+        .radius(CARD_RADIUS)
+        .bg(SURFACE.with_alpha(0.88))
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+        .justify_between()
+        .child(text("Most Played Track", bold(14.0, TEXT)))
+        .child(match &a.most_played {
+            Some(tp) => {
                 let mp_id = id("pl-full-mp");
                 let lit = hover(ui, mp_id);
                 if ui.clicked(mp_id) {
-                    *action = Action::Play(vec![song.clone()], 0);
+                    *action = Action::Play(vec![tp.song.clone()], 0);
                 }
-                let thumb = covers.get(&song.thumbnail, 60.0, 60.0);
+                let thumb = covers.get(&tp.song.thumbnail, 56.0, 56.0);
+                let comp = tp.avg_completion_pct.map(|p| format!(" · {p:.0}% avg")).unwrap_or_default();
                 row()
                     .id(mp_id)
                     .w_full()
                     .gap(14.0)
-                    .pad(12.0, 14.0, 12.0, 14.0)
+                    .pad(10.0, 12.0, 10.0, 12.0)
                     .radius(14.0)
                     .align_center()
-                    .bg(Color::WHITE.with_alpha(0.04 + 0.05 * lit))
-                    .stroke(1.0, BORDER_SUBTLE)
-                    .child(
-                        div()
-                            .size(60.0, 60.0)
-                            .no_shrink()
-                            .radius(10.0)
-                            .bg(SURFACE_HOVER)
-                            .clip()
-                            .child_opt(thumb.map(|t| image(t).size(60.0, 60.0))),
-                    )
+                    .bg(Color::WHITE.with_alpha(0.04 + 0.06 * lit))
+                    .stroke(1.0, if lit > 0.1 { ACCENT.with_alpha(0.45 * lit) } else { BORDER_SUBTLE })
+                    .child(div().size(56.0, 56.0).no_shrink().radius(10.0).bg(SURFACE_HOVER).clip().child_opt(thumb.map(|t| image(t).size(56.0, 56.0))))
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(3.0)
-                            .child(text(song.title.clone(), bold(15.0, TEXT).lines(1)))
-                            .child(text(song.artist_names(), font(12.5, TEXT_SECONDARY).lines(1)))
-                            .child(text(format!("{plays} plays"), bold(12.0, ACCENT))),
+                            .child(text(tp.song.title.clone(), bold(14.5, TEXT).lines(1)))
+                            .child(text(tp.song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1)))
+                            .child(text(format!("{} plays · {}{comp}", tp.plays, mochy_core::stats::format_short_duration(tp.listen_ms)), bold(11.5, ACCENT).lines(1))),
                     )
             }
             None => text("No plays recorded in this playlist yet.", font(12.5, TEXT_TERTIARY)),
         });
 
-    let bar_list = |heading: &'static str, items: &[(String, usize, usize)]| -> El<'a> {
-        let mut c = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .radius(CARD_RADIUS)
-            .bg(SURFACE.with_alpha(0.88))
-            .stroke(1.0, BORDER_SUBTLE)
-            .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
-            .gap(10.0)
-            .child(text(heading, bold(14.5, TEXT)));
-        if items.is_empty() {
-            return c.child(text("No data yet.", font(12.5, TEXT_TERTIARY)));
-        }
-        let max_val = items.first().map(|a| if a.1 > 0 { a.1 } else { a.2 }).unwrap_or(1).max(1) as f32;
-        for (idx, (name, plays, tracks)) in items.iter().enumerate() {
-            let val = if *plays > 0 { *plays } else { *tracks };
-            let frac = (val as f32 / max_val).clamp(0.05, 1.0);
-            let label = if *plays > 0 {
-                format!("{plays} plays · {tracks} trk")
-            } else if *tracks == 1 {
-                "1 track".to_string()
-            } else {
-                format!("{tracks} tracks")
-            };
-            c = c.child(
+    let max_skips = a.most_skipped.first().map_or(1, |s| s.skips).max(1) as f32;
+    let mut skipped_card = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(148.0)
+        .no_shrink()
+        .radius(CARD_RADIUS)
+        .bg(SURFACE.with_alpha(0.88))
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+        .gap(8.0)
+        .child(text("Most Skipped Tracks", bold(14.0, TEXT)));
+    if a.most_skipped.is_empty() {
+        skipped_card = skipped_card.child(
+            row()
+                .grow(1.0)
+                .w_full()
+                .center()
+                .child(text("Clean streak — no skips recorded!", font(12.5, Color::hex(0x30d158)))),
+        );
+    } else {
+        for sk in a.most_skipped.iter().take(3) {
+            let frac = (sk.skips as f32 / max_skips).clamp(0.08, 1.0);
+            skipped_card = skipped_card.child(
                 col()
                     .w_full()
-                    .gap(5.0)
+                    .gap(3.0)
                     .child(
                         row()
                             .w_full()
                             .justify_between()
                             .gap(10.0)
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .child(text(format!("#{}", idx + 1), bold(12.0, TEXT_TERTIARY)).no_shrink())
-                                    .child(text(name.clone(), font(13.0, TEXT).lines(1)).grow(1.0).min_w(0.0)),
-                            )
-                            .child(text(label, font(11.5, TEXT_SECONDARY).lines(1)).no_shrink()),
+                            .child(text(sk.song.title.clone(), font(12.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                            .child(text(format!("{} skips", sk.skips), bold(11.0, Color::hex(0xff8a80)).lines(1)).no_shrink()),
                     )
                     .child(
                         row()
                             .w_full()
-                            .h(6.0)
-                            .radius(3.0)
-                            .bg(Color::WHITE.with_alpha(0.07))
+                            .h(5.0)
+                            .radius(2.5)
+                            .bg(Color::WHITE.with_alpha(0.06))
                             .clip()
-                            .child(div().grow(frac).h(6.0).radius(3.0).bg(ACCENT.with_alpha(0.88)))
-                            .child_if(frac < 0.995, || div().grow((1.0 - frac).max(0.001)).h(6.0)),
+                            .child(div().grow(frac).h(5.0).radius(2.5).bg(Color::hex(0xff6b81)))
+                            .child_if(frac < 0.995, || div().grow((1.0 - frac).max(0.001)).h(5.0)),
                     ),
             );
         }
-        c
+    }
+
+    // Top Artists with explicit attribution mode switcher (Fractional | Primary | Full)
+    let attr_pill = |ui: &mut Ui, btn_id: Id, label: &'static str, mode: AttributionMode| -> El<'a> {
+        let active = attribution == mode;
+        let lit = hover(ui, btn_id);
+        row()
+            .id(btn_id)
+            .h(22.0)
+            .px(8.0)
+            .no_shrink()
+            .radius(11.0)
+            .center()
+            .bg(if active { ACCENT } else { Color::WHITE.with_alpha(0.05 + 0.05 * lit) })
+            .child(text(label, if active { bold(10.0, ACCENT_INK).lines(1) } else { font(10.0, TEXT_SECONDARY).lines(1) }))
     };
+    let artists = a.artists_for(attribution);
+    let max_art = artists.first().map(|x| if x.plays_weighted > 0.0 { x.plays_weighted } else { x.unique_tracks as f32 }).unwrap_or(1.0).max(1.0);
+    let mut artists_card = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .no_shrink()
+        .radius(CARD_RADIUS)
+        .bg(SURFACE.with_alpha(0.88))
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .align_center()
+                .justify_between()
+                .gap(8.0)
+                .wrap()
+                .child(text("Top Artists", bold(14.0, TEXT)))
+                .child(
+                    row()
+                        .gap(4.0)
+                        .no_shrink()
+                        .child(attr_pill(ui, id("pl-attr-frac"), "Fractional", AttributionMode::Fractional))
+                        .child(attr_pill(ui, id("pl-attr-prim"), "Primary", AttributionMode::Primary))
+                        .child(attr_pill(ui, id("pl-attr-full"), "Full", AttributionMode::Full)),
+                ),
+        );
+    for (idx, ar) in artists.iter().enumerate() {
+        let val = if ar.plays_weighted > 0.0 { ar.plays_weighted } else { ar.unique_tracks as f32 };
+        let frac = (val / max_art).clamp(0.05, 1.0);
+        let play_str = if ar.plays_weighted == ar.plays_weighted.round() {
+            format!("{:.0}", ar.plays_weighted)
+        } else {
+            format!("{:.1}", ar.plays_weighted)
+        };
+        let label = format!("{play_str} plays · {} trk · {}", ar.unique_tracks, mochy_core::stats::format_short_duration(ar.listen_ms));
+        artists_card = artists_card.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(text(format!("#{}", idx + 1), bold(11.5, TEXT_TERTIARY)).no_shrink())
+                                .child(text(ar.name.clone(), font(12.5, TEXT).lines(1)).grow(1.0).min_w(0.0)),
+                        )
+                        .child(text(label, font(10.5, TEXT_SECONDARY).lines(1)).no_shrink()),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .h(6.0)
+                        .radius(3.0)
+                        .bg(Color::WHITE.with_alpha(0.07))
+                        .clip()
+                        .child(div().grow(frac).h(6.0).radius(3.0).bg(ACCENT.with_alpha(0.88)))
+                        .child_if(frac < 0.995, || div().grow((1.0 - frac).max(0.001)).h(6.0)),
+                ),
+        );
+    }
+
+    // Top Albums (keyed by album.id + primary artist)
+    let max_alb = a.top_albums.first().map(|x| if x.plays > 0 { x.plays } else { x.unique_tracks }).unwrap_or(1).max(1) as f32;
+    let mut albums_card = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .no_shrink()
+        .radius(CARD_RADIUS)
+        .bg(SURFACE.with_alpha(0.88))
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+        .gap(10.0)
+        .child(text("Top Albums", bold(14.0, TEXT)));
+    for (idx, al) in a.top_albums.iter().enumerate() {
+        let val = if al.plays > 0 { al.plays } else { al.unique_tracks } as f32;
+        let frac = (val / max_alb).clamp(0.05, 1.0);
+        let title_str = if al.artist.is_empty() { al.name.clone() } else { format!("{} · {}", al.name, al.artist) };
+        let label = format!("{} plays · {} trk", al.plays, al.unique_tracks);
+        albums_card = albums_card.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(10.0)
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(text(format!("#{}", idx + 1), bold(11.5, TEXT_TERTIARY)).no_shrink())
+                                .child(text(title_str, font(12.5, TEXT).lines(1)).grow(1.0).min_w(0.0)),
+                        )
+                        .child(text(label, font(10.5, TEXT_SECONDARY).lines(1)).no_shrink()),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .h(6.0)
+                        .radius(3.0)
+                        .bg(Color::WHITE.with_alpha(0.07))
+                        .clip()
+                        .child(div().grow(frac).h(6.0).radius(3.0).bg(ACCENT.with_alpha(0.88)))
+                        .child_if(frac < 0.995, || div().grow((1.0 - frac).max(0.001)).h(6.0)),
+                ),
+        );
+    }
+
+    let pair = |left: El<'a>, right: El<'a>| -> El<'a> {
+        if wide {
+            row().w_full().no_shrink().gap(BENTO_GAP).child(left).child(right)
+        } else {
+            col().w_full().no_shrink().gap(BENTO_GAP).child(left).child(right)
+        }
+    };
+
+    let visits_card = activity.map(|ac| {
+        let last_v = ac.last_visited_at.map(|t| mochy_core::stats::format_relative_time(t, now)).unwrap_or_else(|| "—".into());
+        let last_p = ac.last_in_playlist_play_at.map(|t| mochy_core::stats::format_relative_time(t, now)).unwrap_or_else(|| "—".into());
+        let share = if a.total_plays > 0 {
+            ((ac.in_playlist_plays as f32 / a.total_plays as f32) * 100.0).min(100.0).round() as usize
+        } else {
+            0
+        };
+        let stat_box = |label: &'static str, val: String| -> El<'a> {
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h(54.0)
+                .justify_center()
+                .radius(11.0)
+                .bg(Color::WHITE.with_alpha(0.035))
+                .stroke(1.0, BORDER_SUBTLE)
+                .pad(8.0, 12.0, 8.0, 12.0)
+                .gap(2.0)
+                .child(text(label, font(9.5, TEXT_TERTIARY).lines(1)))
+                .child(text(val, bold(14.5, TEXT).lines(1)))
+        };
+        col()
+            .w_full()
+            .no_shrink()
+            .radius(CARD_RADIUS)
+            .bg(SURFACE.with_alpha(0.88))
+            .stroke(1.0, BORDER_SUBTLE)
+            .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
+            .gap(10.0)
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .align_center()
+                    .child(text("In-Playlist Activity", bold(14.0, TEXT)))
+                    .child(text(format!("{share}% of plays started here"), bold(11.5, ACCENT))),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .child(stat_box("VISITS", format_num(ac.visits)))
+                    .child(stat_box("PLAYED HERE", format_num(ac.in_playlist_plays)))
+                    .child(stat_box("LAST VISIT", last_v))
+                    .child(stat_box("LAST PLAY HERE", last_p)),
+            )
+    });
 
     col()
         .scroll_y(id("pl-full-stats-scroll"))
@@ -1521,15 +2187,12 @@ fn build_full_stats_screen<'a>(
         .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
         .child(header)
         .child(top_metrics)
-        .child(row().w_full().gap(BENTO_GAP).child(overview_card).child(coverage_card))
-        .child(most_played_card)
-        .child(
-            row()
-                .w_full()
-                .gap(BENTO_GAP)
-                .child(bar_list("Top Artists in This Playlist", &stats.top_artists))
-                .child(bar_list("Top Albums in This Playlist", &stats.top_albums)),
-        )
+        .child_opt(visits_card)
+        .child(pair(overview_card, coverage_card))
+        .child(heatmap_card)
+        .child(dist_card)
+        .child(pair(most_played_card, skipped_card))
+        .child(pair(artists_card, albums_card))
 }
 
 fn build_cover<'a>(
@@ -1601,7 +2264,7 @@ fn build_cover<'a>(
     }
 }
 
-// true Pinterest-style masonry: equal fixed-width columns, natural uncropped aspect ratios, image-dominant pins with wrapped captions
+// unified Masonry (captioned) + Pinterest (frameless listen-time-sized) grid with Vertical & Horizontal scroll support
 #[allow(clippy::too_many_arguments)]
 fn build_masonry_scroll<'a>(
     ui: &mut Ui,
@@ -1613,6 +2276,8 @@ fn build_masonry_scroll<'a>(
     filter: usize,
     is_liked: bool,
     editable: bool,
+    pinterest: bool,
+    horizontal: bool,
     selecting: bool,
     selected: &mut HashSet<String>,
     snap: Option<&LibrarySnapshot>,
@@ -1627,7 +2292,7 @@ fn build_masonry_scroll<'a>(
     action: &mut Action,
 ) -> El<'a> {
     let gap = 14.0;
-    let pin_gap = 18.0;
+    let pin_gap = if pinterest { 14.0 } else { 18.0 };
     let cols = if inner_w >= 1120.0 {
         5
     } else if inner_w >= 860.0 {
@@ -1639,13 +2304,15 @@ fn build_masonry_scroll<'a>(
     };
     let col_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).floor().max(120.0);
 
-    let scroll = col()
-        .scroll_y(list_id)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .pad(14.0, 14.0, 22.0, 14.0)
-        .gap(14.0);
+    // horizontal gallery mode: exact 3 rows derived from actual laid-out viewport height (no cap, no gap, no overflow)
+    let rows_count = 3;
+    let row_h = ((viewport_h - gap * (rows_count - 1) as f32) / rows_count as f32).floor().max(84.0);
+
+    let scroll = if horizontal {
+        col().w_full().grow(1.0).min_h(0.0).pad(12.0, 0.0, 12.0, 0.0)
+    } else {
+        col().scroll_y(list_id).w_full().grow(1.0).min_h(0.0).pad(14.0, 14.0, 22.0, 14.0).gap(14.0)
+    };
 
     match loaded {
         None => {
@@ -1716,41 +2383,53 @@ fn build_masonry_scroll<'a>(
                 .unwrap_or(0);
 
             let dots_h = 20.0;
-            // exact greedy shortest-column waterfall placement (no variable text height -> zero unexpected gaps)
-            let mut col_heights = vec![0.0f32; cols];
-            let mut col_items: Vec<Vec<(usize, usize, f32, i64)>> = vec![Vec::new(); cols];
+            let tracks_count = if horizontal { rows_count } else { cols };
+            let mut track_lens = vec![0.0f32; tracks_count];
+            let mut track_items: Vec<Vec<(usize, usize, f32, f32, i64)>> = vec![Vec::new(); tracks_count];
 
             for (vis_i, &src_i) in visible_indices.iter().enumerate() {
                 let song = &all_songs[src_i];
                 let listen_ms = snap.and_then(|s| s.song_stats.get(&song.id)).map_or(0, |st| st.play_time_ms);
-                let ratio = pinterest_aspect(&song.id, listen_ms, max_listen_ms);
-                let art_h = (col_w * ratio).round().max(84.0);
-                let pin_h = art_h + dots_h + pin_gap;
+                let (item_w, item_h, metric) = if horizontal {
+                    let ratio = pinterest_aspect(&song.id, listen_ms, max_listen_ms);
+                    let w = (row_h * ratio).round().clamp(140.0, row_h * 1.45);
+                    let art_h = if pinterest { (row_h - dots_h).max(110.0) } else { (row_h - 46.0).max(100.0) };
+                    (w, art_h, w + gap)
+                } else {
+                    let ratio = pinterest_aspect(&song.id, listen_ms, max_listen_ms);
+                    let h = (col_w * ratio).round().max(84.0);
+                    let extra = if pinterest { dots_h } else { 44.0 };
+                    (col_w, h, h + extra + pin_gap)
+                };
 
-                let best = col_heights
+                let best = track_lens
                     .iter()
                     .enumerate()
                     .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
                     .map(|(i, _)| i)
                     .unwrap_or(0);
-                col_items[best].push((vis_i, src_i, art_h, listen_ms));
-                col_heights[best] += pin_h;
+                track_items[best].push((vis_i, src_i, item_w, item_h, listen_ms));
+                track_lens[best] += metric;
             }
 
-            // trigger remote continuation pagination near the bottom of the tallest column
+            // trigger remote continuation pagination near the end of the longest track
             if let Some(token) = collection.continuation.as_ref() {
-                let max_h = col_heights.iter().copied().fold(0.0f32, f32::max);
-                let scroll_y = ui.scroll_offset(list_id);
-                if !loading_more && scroll_y + viewport_h >= max_h - 320.0 {
+                let max_len = track_lens.iter().copied().fold(0.0f32, f32::max);
+                let scroll_pos = ui.scroll_offset(list_id);
+                let extent = if horizontal { inner_w } else { viewport_h };
+                if !loading_more && scroll_pos + extent >= max_len - 360.0 {
                     *action = Action::LoadMore(pid.to_string(), token.clone());
                 }
             }
 
-            let mut columns: Vec<El<'a>> = Vec::with_capacity(cols);
-            for items in col_items {
-                // explicit fixed width on every column prevents any single column from stretching wider
-                let mut col_el = col().w(col_w).no_shrink().gap(pin_gap);
-                for (vis_i, src_i, art_h, listen_ms) in items {
+            let mut built_tracks: Vec<El<'a>> = Vec::with_capacity(tracks_count);
+            for items in track_items {
+                let mut track_el = if horizontal {
+                    row().h(row_h).no_shrink().gap(gap).align_start()
+                } else {
+                    col().w(col_w).no_shrink().gap(pin_gap)
+                };
+                for (vis_i, src_i, item_w, art_h, listen_ms) in items {
                     let song = &all_songs[src_i];
                     let me = id_at("pl-mcard", src_i);
                     let more = id_at("pl-mcard-more", src_i);
@@ -1787,9 +2466,9 @@ fn build_masonry_scroll<'a>(
                     let current = Some(song.id.as_str()) == playing;
                     let liked = liked_ids.contains(&song.id);
 
-                    // sharp cover-cropped high-res artwork centered inside frameless rounded bounds (never stretched)
-                    let side = col_w.max(art_h);
-                    let off_x = ((col_w - side) * 0.5).round();
+                    // sharp cover-cropped high-res artwork (never stretched)
+                    let side = item_w.max(art_h);
+                    let off_x = ((item_w - side) * 0.5).round();
                     let off_y = ((art_h - side) * 0.5).round();
                     let tex = covers.get(&song.thumbnail, side, side);
                     let listen_label = if listen_ms > 0 {
@@ -1798,13 +2477,12 @@ fn build_masonry_scroll<'a>(
                         String::new()
                     };
 
-                    // pure frameless rounded image: zero border/frame at rest
                     let mut art = div()
                         .id(me)
-                        .w(col_w)
+                        .w(item_w)
                         .h(art_h)
                         .no_shrink()
-                        .radius(16.0)
+                        .radius(if pinterest { 16.0 } else { 14.0 })
                         .clip()
                         .bg(SURFACE_HOVER)
                         .child_opt(tex.map(|t| image(t).size(side, side).offset(off_x, off_y)));
@@ -1813,6 +2491,8 @@ fn build_masonry_scroll<'a>(
                         art = art.stroke(2.0, ACCENT);
                     } else if current {
                         art = art.stroke(2.0, ACCENT.with_alpha(0.85));
+                    } else if !pinterest && lit > 0.05 {
+                        art = art.stroke(1.0, Color::WHITE.with_alpha(0.22 * lit));
                     }
 
                     let art = art
@@ -1831,7 +2511,7 @@ fn build_masonry_scroll<'a>(
                             div()
                                 .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                                 .opacity(overlay_alpha)
-                                .bg(Color::BLACK.with_alpha(0.40))
+                                .bg(Color::BLACK.with_alpha(if pinterest { 0.40 } else { 0.28 }))
                                 .child(
                                     row()
                                         .id(like)
@@ -1856,7 +2536,7 @@ fn build_masonry_scroll<'a>(
                                                 .child(icon(if current && sounding { "pause" } else { "play" }, 15.0, if current { ACCENT_INK } else { Color::BLACK })),
                                         ),
                                 )
-                                .child(
+                                .child_if(pinterest, || {
                                     col()
                                         .absolute(None, Some(12.0), Some(10.0), Some(12.0))
                                         .gap(2.0)
@@ -1868,42 +2548,98 @@ fn build_masonry_scroll<'a>(
                                                 .justify_between()
                                                 .gap(6.0)
                                                 .child(text(song.artist_names(), font(10.5, Color::WHITE.with_alpha(0.82)).lines(1)).grow(1.0).min_w(0.0))
-                                                .child_if(!listen_label.is_empty(), || text(listen_label, bold(10.5, ACCENT).lines(1)).no_shrink()),
-                                        ),
-                                )
+                                                .child_if(!listen_label.is_empty(), || text(listen_label.clone(), bold(10.5, ACCENT).lines(1)).no_shrink()),
+                                        )
+                                })
                         });
 
-                    // quiet Pinterest "•••" tucked directly under bottom-right of the frameless artwork
-                    let dots = row()
-                        .w(col_w)
-                        .h(dots_h)
-                        .no_shrink()
-                        .justify_end()
-                        .align_center()
-                        .child(
-                            row()
-                                .id(more)
-                                .size(24.0, 18.0)
-                                .radius(9.0)
-                                .center()
-                                .bg(SURFACE_HOVER.with_alpha(more_lit * 0.85))
-                                .child(icon("more", 13.5, TEXT_TERTIARY.lerp(TEXT, lit.max(more_lit)))),
-                        );
+                    let node = if pinterest {
+                        // Pinterest: pure frameless art + quiet bottom-right "•••"
+                        let dots = row()
+                            .w(item_w)
+                            .h(dots_h)
+                            .no_shrink()
+                            .justify_end()
+                            .align_center()
+                            .child(
+                                row()
+                                    .id(more)
+                                    .size(24.0, 18.0)
+                                    .radius(9.0)
+                                    .center()
+                                    .bg(SURFACE_HOVER.with_alpha(more_lit * 0.85))
+                                    .child(icon("more", 13.5, TEXT_TERTIARY.lerp(TEXT, lit.max(more_lit)))),
+                            );
+                        col().w(item_w).no_shrink().child(art).child(dots)
+                    } else {
+                        // Masonry: clean captioned pin with title + artist · time + quiet menu
+                        let time_str = song.duration.map(clock).unwrap_or_default();
+                        let sub_line = if time_str.is_empty() {
+                            song.artist_names()
+                        } else {
+                            format!("{} · {time_str}", song.artist_names())
+                        };
+                        col()
+                            .w(item_w)
+                            .no_shrink()
+                            .gap(6.0)
+                            .child(art)
+                            .child(
+                                row()
+                                    .w(item_w)
+                                    .px(2.0)
+                                    .gap(6.0)
+                                    .align_center()
+                                    .child(
+                                        col()
+                                            .grow(1.0)
+                                            .min_w(0.0)
+                                            .gap(2.0)
+                                            .child(text_raw(song.title.as_str(), bold(11.5, if current { ACCENT } else { TEXT }).lines(1)))
+                                            .child(text(sub_line, font(10.0, TEXT_TERTIARY).lines(1))),
+                                    )
+                                    .child(
+                                        row()
+                                            .id(more)
+                                            .size(22.0, 22.0)
+                                            .no_shrink()
+                                            .radius(11.0)
+                                            .center()
+                                            .bg(SURFACE_HOVER.with_alpha(more_lit * 0.85))
+                                            .opacity(if lit > 0.05 { 1.0 } else { 0.45 })
+                                            .child(icon("more", 12.0, TEXT_TERTIARY.lerp(TEXT, lit.max(more_lit)))),
+                                    ),
+                            )
+                    };
 
-                    col_el = col_el.child(col().w(col_w).no_shrink().child(art).child(dots));
+                    track_el = track_el.child(node);
                 }
-                columns.push(col_el);
+                built_tracks.push(track_el);
             }
 
-            let mut grid = row().w_full().gap(gap).align_start();
-            for c in columns {
-                grid = grid.child(c);
-            }
-            let out = scroll.child(grid);
-            if loading_more {
-                out.child(row().w_full().h(44.0).center().child(text("Loading more tracks…", font(12.5, TEXT_TERTIARY))))
+            if horizontal {
+                let mut rows_wrap = col()
+                    .scroll_x(list_id)
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .gap(gap)
+                    .pad(0.0, 14.0, 0.0, 14.0);
+                for r in built_tracks {
+                    rows_wrap = rows_wrap.child(r);
+                }
+                scroll.child(rows_wrap)
             } else {
-                out
+                let mut grid = row().w_full().gap(gap).align_start();
+                for c in built_tracks {
+                    grid = grid.child(c);
+                }
+                let out = scroll.child(grid);
+                if loading_more {
+                    out.child(row().w_full().h(44.0).center().child(text("Loading more tracks…", font(12.5, TEXT_TERTIARY))))
+                } else {
+                    out
+                }
             }
         }
     }
@@ -2243,7 +2979,7 @@ fn format_num(n: usize) -> String {
     out.chars().rev().collect()
 }
 
-fn civil_year_month(epoch_ms: i64) -> (i32, u32) {
+fn civil_year_month_day(epoch_ms: i64) -> (i32, u32, u32) {
     let days = epoch_ms.div_euclid(86_400_000) + 719_468;
     let era = days.div_euclid(146_097);
     let doe = days.rem_euclid(146_097);
@@ -2251,18 +2987,19 @@ fn civil_year_month(epoch_ms: i64) -> (i32, u32) {
     let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
-    (year as i32, m as u32)
+    (year as i32, m as u32, d as u32)
 }
 
 fn epoch_ms_year(epoch_ms: i64) -> String {
-    civil_year_month(epoch_ms).0.to_string()
+    civil_year_month_day(epoch_ms).0.to_string()
 }
 
-fn epoch_ms_month_year(epoch_ms: i64) -> String {
+fn epoch_ms_full_date(epoch_ms: i64) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let (y, m) = civil_year_month(epoch_ms);
+    let (y, m, d) = civil_year_month_day(epoch_ms);
     let label = MONTHS.get(m.saturating_sub(1) as usize).copied().unwrap_or("");
-    format!("{label} {y}")
+    format!("{label} {d}, {y}")
 }

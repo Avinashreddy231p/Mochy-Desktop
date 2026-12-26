@@ -324,6 +324,7 @@ mod tests {
             artist_id_stats: std::collections::HashMap::new(),
             album_stats: std::collections::HashMap::new(),
             playlist_stats: std::collections::HashMap::new(),
+            playlist_activity: std::collections::HashMap::new(),
         };
         let feed = vec![FeedSection { title: "Quick picks".into(), label: None, thumbnail: None, more_browse_id: None, more_params: None, items: vec![YTItem::Song(song("y1"))] }];
         let rows = arrange_rows(&feed, Some(&snap), &Recommended::default());

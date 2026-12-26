@@ -125,6 +125,7 @@ pub enum Reply {
     ArtistVideos { live: Vec<SongItem>, music: Vec<SongItem> },
     Collection { id: CollectionId, result: Result<Collection, String> },
     PlaylistMore { id: String, result: Result<(Vec<SongItem>, Option<String>), String> },
+    PlaylistAnalytics(Box<mochy_core::playlist_analytics::PlaylistAnalytics>),
     Image { key: String, pixels: Option<Pixels> },
     // the lyrics found, and every source that answered, for the source picker
     Lyrics { song_id: String, lyrics: Option<Lyrics>, picked: Option<LyricsProvider> },
@@ -308,6 +309,21 @@ enum Request {
     More { seed: String, continuation: Option<String> },
     Collection(CollectionId),
     PlaylistMore { id: String, token: String },
+    PlaylistAnalytics {
+        id: String,
+        songs: Vec<SongItem>,
+        created_at: Option<i64>,
+        rank: usize,
+        total_ranked: usize,
+        tier: String,
+    },
+    RecordPlaylistVisit(String),
+    RecordPlaylistPlay(String),
+    ExportPlaylist {
+        title: String,
+        songs: Vec<SongItem>,
+        format: String, // "m3u" or "pls"
+    },
     Library,
     Stats(StatsRange),
     StatsGenres(Vec<String>),
@@ -1053,6 +1069,48 @@ impl Backend {
                                 Request::PlaylistMore { id, token } => {
                                     let result = innertube.playlist_continuation(&token).await.map_err(|e| e.to_string());
                                     Some(Reply::PlaylistMore { id, result })
+                                }
+                                Request::PlaylistAnalytics { id, songs, created_at, rank, total_ranked, tier } => {
+                                    let data = library.compute_playlist_analytics(&id, &songs, created_at, rank, total_ranked, tier).await;
+                                    Some(Reply::PlaylistAnalytics(Box::new(data)))
+                                }
+                                Request::RecordPlaylistVisit(pid) => {
+                                    let _ = library.record_playlist_visit(&pid).await;
+                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::RecordPlaylistPlay(pid) => {
+                                    let _ = library.record_playlist_play(&pid).await;
+                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    None
+                                }
+                                Request::ExportPlaylist { title, songs, format } => {
+                                    let safe_name: String = title
+                                        .chars()
+                                        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' })
+                                        .collect();
+                                    let base = safe_name.trim();
+                                    let stem = if base.is_empty() { "playlist" } else { base };
+                                    let (ext, kind) = if format.eq_ignore_ascii_case("pls") {
+                                        ("pls", "PLS Playlist")
+                                    } else if format.eq_ignore_ascii_case("csv") {
+                                        ("csv", "CSV Spreadsheet")
+                                    } else {
+                                        ("m3u8", "M3U8 Playlist")
+                                    };
+                                    let suggested = format!("{stem}.{ext}");
+                                    let Some(dest) = crate::system::save_file("Export playlist", &suggested, kind, &[ext]).await else {
+                                        return Ok(None);
+                                    };
+                                    let msg = match write_playlist_export(&downloads, &dest, &songs, ext) {
+                                        Ok(()) => format!("Exported to {}", dest.file_name().unwrap_or_default().to_string_lossy()),
+                                        Err(e) => format!("Export failed: {e}"),
+                                    };
+                                    Some(Reply::Toast(msg))
                                 }
                                 // youtube music's own radio for the song, the queue that plays after a single pick
                                 Request::Next(song_id) => {
@@ -2168,6 +2226,30 @@ impl Backend {
         let _ = self.requests.send(Request::PlaylistMore { id, token });
     }
 
+    pub fn playlist_analytics(
+        &self,
+        id: String,
+        songs: Vec<SongItem>,
+        created_at: Option<i64>,
+        rank: usize,
+        total_ranked: usize,
+        tier: String,
+    ) {
+        let _ = self.requests.send(Request::PlaylistAnalytics { id, songs, created_at, rank, total_ranked, tier });
+    }
+
+    pub fn record_playlist_visit(&self, id: String) {
+        let _ = self.requests.send(Request::RecordPlaylistVisit(id));
+    }
+
+    pub fn record_playlist_play(&self, id: String) {
+        let _ = self.requests.send(Request::RecordPlaylistPlay(id));
+    }
+
+    pub fn export_playlist(&self, title: String, songs: Vec<SongItem>, format: &'static str) {
+        let _ = self.requests.send(Request::ExportPlaylist { title, songs, format: format.to_string() });
+    }
+
     pub fn toggle_like(&self, song: SongItem) {
         let _ = self.requests.send(Request::ToggleLike(song));
     }
@@ -2597,6 +2679,63 @@ async fn load_collection(innertube: &InnerTube, library: &Library, id: &Collecti
             })
         }
     }
+}
+
+fn csv_cell(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn write_playlist_export(downloads: &Downloads, path: &Path, songs: &[SongItem], ext: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let ready = downloads.ready_ids();
+    let track_target = |song: &SongItem| -> String {
+        if ready.contains(&song.id) {
+            downloads.audio_path(&song.id).to_string_lossy().into_owned()
+        } else {
+            format!("https://music.youtube.com/watch?v={}", song.id)
+        }
+    };
+
+    let mut content = String::new();
+    if ext == "csv" {
+        content.push_str("Title,Artists,Album,DurationSeconds,Source\n");
+        for song in songs {
+            let album = song.album.as_ref().map(|a| a.name.as_str()).unwrap_or("");
+            let dur = song.duration.map(|d| d.to_string()).unwrap_or_default();
+            content.push_str(&format!(
+                "{},{},{},{},{}\n",
+                csv_cell(&song.title),
+                csv_cell(&song.artist_names()),
+                csv_cell(album),
+                dur,
+                csv_cell(&track_target(song)),
+            ));
+        }
+    } else if ext == "pls" {
+        content.push_str("[playlist]\n");
+        for (i, song) in songs.iter().enumerate() {
+            let n = i + 1;
+            let len = song.duration.unwrap_or(-1);
+            content.push_str(&format!("File{n}={}\n", track_target(song)));
+            content.push_str(&format!("Title{n}={} - {}\n", song.artist_names(), song.title));
+            content.push_str(&format!("Length{n}={len}\n"));
+        }
+        content.push_str(&format!("NumberOfEntries={}\nVersion=2\n", songs.len()));
+    } else {
+        content.push_str("#EXTM3U\n");
+        for song in songs {
+            let len = song.duration.unwrap_or(-1);
+            content.push_str(&format!("#EXTINF:{len},{} - {}\n", song.artist_names(), song.title));
+            content.push_str(&format!("{}\n", track_target(song)));
+        }
+    }
+    std::fs::write(path, content).map_err(|e| e.to_string())
 }
 
 fn song_count_label(count: usize) -> String {

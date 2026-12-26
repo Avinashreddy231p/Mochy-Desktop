@@ -360,9 +360,23 @@ struct StoreData {
     // per-song lyrics timing offsets in milliseconds, positive advances lyrics earlier
     #[serde(default)]
     lyrics_offsets: HashMap<String, i32>,
+    // per-playlist engagement: visits to the playlist page and plays started strictly from inside it
+    #[serde(default)]
+    playlist_activity: HashMap<String, PlaylistActivity>,
     // keeps top-level fields from other builds intact when saving the shared file
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistActivity {
+    pub visits: usize,
+    pub in_playlist_plays: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_visited_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_in_playlist_play_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -461,6 +475,8 @@ pub struct LibrarySnapshot {
     pub album_stats: HashMap<String, EntityStat>,
     #[serde(default)]
     pub playlist_stats: HashMap<String, EntityStat>,
+    #[serde(default)]
+    pub playlist_activity: HashMap<String, PlaylistActivity>,
 }
 
 pub struct Library {
@@ -1733,6 +1749,7 @@ impl Library {
             artist_id_stats,
             album_stats,
             playlist_stats,
+            playlist_activity: store.playlist_activity.clone(),
         }
     }
 
@@ -1778,6 +1795,56 @@ impl Library {
             return Some((p.name.clone(), p.cover.clone(), p.description.clone(), songs));
         }
         None
+    }
+
+    pub async fn record_playlist_visit(&self, playlist_id: &str) -> Result<(), String> {
+        let now = Utc::now().timestamp_millis();
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
+        let entry = store.playlist_activity.entry(playlist_id.to_string()).or_default();
+        entry.visits += 1;
+        entry.last_visited_at = Some(now);
+        self.commit(&mut current, store)
+    }
+
+    pub async fn record_playlist_play(&self, playlist_id: &str) -> Result<(), String> {
+        let now = Utc::now().timestamp_millis();
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
+        let entry = store.playlist_activity.entry(playlist_id.to_string()).or_default();
+        entry.in_playlist_plays += 1;
+        entry.last_in_playlist_play_at = Some(now);
+        self.commit(&mut current, store)
+    }
+
+    // full analytics computed strictly from real PlayEvent + Skip logs for the playlist stats screen
+    pub async fn compute_playlist_analytics(
+        &self,
+        playlist_id: &str,
+        songs: &[SongItem],
+        created_at: Option<i64>,
+        rank: usize,
+        total_ranked: usize,
+        tier: String,
+    ) -> crate::playlist_analytics::PlaylistAnalytics {
+        let store = self.data.read().await;
+        let liked_ids: HashSet<String> = store
+            .songs
+            .values()
+            .filter(|s| s.liked_at.is_some())
+            .map(|s| s.id.clone())
+            .collect();
+        crate::playlist_analytics::compute(
+            playlist_id,
+            songs,
+            &store.events,
+            &store.skips,
+            &liked_ids,
+            created_at,
+            rank,
+            total_ranked,
+            tier,
+        )
     }
 
     // full metadata (created_at, is_pinned, device_name, cover choice, description, songs) for the playlist detail view

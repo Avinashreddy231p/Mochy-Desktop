@@ -181,6 +181,13 @@ impl Downloads {
             .collect()
     }
 
+    pub fn ready_ids(&self) -> std::collections::HashSet<String> {
+        self.entries.lock().unwrap().iter()
+            .filter(|(_, e)| matches!(e.row.status, Status::Ready { .. }))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub fn load_saved(&self) {
         let root = self.root();
         *self.manual_lyrics.lock().unwrap() = fs::read(self.manual_lyrics_path()).ok()

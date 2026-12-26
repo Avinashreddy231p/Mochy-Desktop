@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod modules;
 pub mod monochrome;
 pub mod palette;
+pub mod playlist_analytics;
 pub mod profiles;
 pub mod recommend;
 pub mod recap;

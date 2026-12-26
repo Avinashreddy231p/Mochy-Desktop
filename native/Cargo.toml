@@ -98,8 +98,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["NSS
 block2 = "0.6"
 
 [profile.dev]
-# fast enough for smooth 60fps while developing, without release lto's compile time
-opt-level = 2
+# keep workspace edits fast; dependencies stay optimized below so the app stays smooth
+opt-level = 0
 # line numbers only, so a debug build of wgpu stays a few hundred megabytes instead of gigabytes
 debug = "line-tables-only"
 # avoid stale incremental rlib symbol errors on windows filesystems without hard-linking
@@ -115,3 +115,10 @@ codegen-units = 1
 lto = true
 opt-level = 3
 strip = true
+
+# fast local release-like builds without full single-threaded fat LTO
+[profile.release-fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+strip = false

@@ -4,6 +4,10 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/app-icons/icon.ico");
     #[cfg(windows)]
     {
+        // match macOS/Linux 8 MB main-thread stack on Windows (default MSVC stack is only 1 MB)
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        }
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/app-icons/icon.ico");
         res.set("ProductName", "Mochy");

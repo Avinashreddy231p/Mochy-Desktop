@@ -1320,6 +1320,7 @@ mod tests {
             artist_id_stats: std::collections::HashMap::new(),
             album_stats: std::collections::HashMap::new(),
             playlist_stats: std::collections::HashMap::new(),
+            playlist_activity: std::collections::HashMap::new(),
         }
     }
 

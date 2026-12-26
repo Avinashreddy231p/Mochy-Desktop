@@ -812,6 +812,9 @@ impl Shell {
                     }
                 }
             }
+            Reply::PlaylistAnalytics(analytics) => {
+                self.playlist_ui.accept_analytics(*analytics);
+            }
             Reply::Settings(s) => {
                 let was_yt = settings_prefs::yt_video_enabled(&self.settings);
                 let was_canvas = settings_prefs::animated_covers_enabled(&self.settings);
@@ -1305,6 +1308,10 @@ impl Shell {
 
     // opens an album or playlist page over the current tab, morphing smoothly out of the clicked card's rect
     pub fn open(&mut self, opened: Opened, from: Option<Rect>) {
+        if let CollectionId::Playlist(pid) = &opened.id {
+            self.backend.record_playlist_visit(pid.clone());
+        }
+        self.playlist_ui.visit_recorded_for.clear();
         self.backend.collection(opened.id.clone());
         self.closing_route = None;
         self.route_from = from;
@@ -1354,6 +1361,7 @@ impl Shell {
     }
 
     pub fn close_route(&mut self) {
+        self.playlist_ui.visit_recorded_for.clear();
         if let Some(page) = self.route.take() {
             self.closing_route = Some(page);
         }
@@ -2303,7 +2311,7 @@ impl Shell {
         page.editable = matches!(&page.opened.id, CollectionId::Playlist(pid) if sheet::is_yours(self, pid));
         if is_playlist {
             let can_drag = page.editable
-                && self.playlist_ui.view_mode != playlist::ViewMode::Masonry
+                && !self.playlist_ui.view_mode.is_grid()
                 && self.playlist_ui.sort == 0
                 && self.playlist_ui.filter == 0
                 && self.playlist_ui.search.trim().is_empty()
@@ -2324,6 +2332,7 @@ impl Shell {
                 crate::ui::Reorder::default()
             };
             let snap = self.library.snapshot();
+            let downloaded_ids = self.backend.downloads.ready_ids();
             let profile_name = self.settings.profile_name.as_str();
             let action = {
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
@@ -2340,6 +2349,7 @@ impl Shell {
                     profile_name,
                     snap,
                     &self.liked_ids,
+                    &downloaded_ids,
                     playing_id.as_deref(),
                     sounding,
                     &drag,
@@ -2363,8 +2373,16 @@ impl Shell {
                     }
                     self.backend.collection(reload);
                 }
-                PlaylistAction::Play(songs, i) => self.play_list(songs, i),
+                PlaylistAction::Play(songs, i) => {
+                    if let CollectionId::Playlist(pid) = &reload {
+                        self.backend.record_playlist_play(pid.clone());
+                    }
+                    self.play_list(songs, i);
+                }
                 PlaylistAction::Shuffle(songs) => {
+                    if let CollectionId::Playlist(pid) = &reload {
+                        self.backend.record_playlist_play(pid.clone());
+                    }
                     self.play_list(songs, 0);
                     self.set_shuffle(true);
                 }
@@ -2410,6 +2428,10 @@ impl Shell {
                     self.playlist_ui.loading_more = true;
                     self.backend.playlist_more(pid, token);
                 }
+                PlaylistAction::RequestAnalytics(req) => {
+                    self.playlist_ui.analytics_loading = true;
+                    self.backend.playlist_analytics(req.id, req.songs, req.created_at, req.rank, req.total_ranked, req.tier);
+                }
                 PlaylistAction::QueueSongs(songs) => {
                     let count = songs.len();
                     for song in songs {
@@ -2429,12 +2451,20 @@ impl Shell {
                         self.toast(if added == 1 { "Liked 1 song.".into() } else { format!("Liked {added} songs.") });
                     }
                 }
-                PlaylistAction::RemoveSongs(pid, ids) => {
-                    let count = ids.len();
-                    for song_id in ids {
-                        self.backend.playlist(PlaylistEdit::Remove { song_id, playlist_id: pid.clone() });
+                PlaylistAction::RemoveSongs(pid, _name, songs) => {
+                    for song in songs {
+                        self.backend.playlist(PlaylistEdit::Remove { song_id: song.id, playlist_id: pid.clone() });
                     }
-                    self.toast(if count == 1 { "Removed 1 song.".into() } else { format!("Removed {count} songs.") });
+                }
+                PlaylistAction::UndoRemove(playlist_id, name, songs) => {
+                    self.backend.playlist(PlaylistEdit::AddAll { songs, playlist_id, name });
+                    self.toast("Restored removed tracks.".into());
+                }
+                PlaylistAction::Export(title, songs, format) => {
+                    self.backend.export_playlist(title, songs, format);
+                }
+                PlaylistAction::RecordVisit(pid) => {
+                    self.backend.record_playlist_visit(pid);
                 }
                 PlaylistAction::AddSongsToPlaylist(songs, playlist_id, name) => {
                     self.backend.playlist(PlaylistEdit::AddAll { songs, playlist_id, name });
