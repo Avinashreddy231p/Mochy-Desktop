@@ -163,16 +163,35 @@ impl Images {
         match self.slots.get_mut(&key) {
             Some(Slot::Ready { id, width, height, used, .. }) => {
                 *used = Instant::now();
-                Some((*id, *width, *height))
+                return Some((*id, *width, *height));
             }
-            Some(_) => None,
+            Some(_) => {}
             None => {
                 self.slots.insert(key, Slot::Loading { at: Instant::now() });
                 let fetch_url = if kind.fit() { url.to_string() } else { sized_cover(url, pw.max(ph).max(96)) };
                 backend.image(format!("{}{pw}x{ph} {url}", kind.tag()), fetch_url, pw, ph, kind.blur(), kind.fit());
-                None
             }
         }
+        // fall back to any already-decoded copy of the same image while this size loads (or if it failed)
+        let now = Instant::now();
+        let mut best: Option<(u32, ImageId, u32, u32, CacheKey)> = None;
+        for (k, slot) in &self.slots {
+            if k.kind == kind && k.url_hash == key.url_hash {
+                if let Slot::Ready { id, width, height, .. } = slot {
+                    let area = (*width).saturating_mul(*height);
+                    if best.is_none_or(|(b, _, _, _, _)| area > b) {
+                        best = Some((area, *id, *width, *height, *k));
+                    }
+                }
+            }
+        }
+        if let Some((_, id, width, height, chosen)) = best {
+            if let Some(Slot::Ready { used, .. }) = self.slots.get_mut(&chosen) {
+                *used = now;
+            }
+            return Some((id, width, height));
+        }
+        None
     }
 
     pub fn grid(&self, url: &str) -> Option<&[f32]> {
