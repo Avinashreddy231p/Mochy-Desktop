@@ -264,7 +264,15 @@ fn playlist_card(summary: &PlaylistSummary) -> PlaylistItem {
         .cover
         .as_deref()
         .map(str::trim)
-        .filter(|c| !c.is_empty() && CoverStyle::from_key(c).is_none())
+        .filter(|c| {
+            !c.is_empty()
+                && CoverStyle::from_key(c).is_none()
+                && (std::path::Path::new(c).is_absolute()
+                    || c.starts_with("https://")
+                    || c.starts_with("http://")
+                    || c.starts_with("local-art:")
+                    || c.starts_with("link-playlist-art:"))
+        })
         .map(str::to_string);
     PlaylistItem {
         id: summary.id.clone(),

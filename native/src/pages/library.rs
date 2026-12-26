@@ -35,10 +35,15 @@ pub fn parse_cover_choice(raw: Option<&str>) -> Option<CoverChoice> {
     if value.is_empty() {
         return None;
     }
-    match CoverStyle::from_key(value) {
-        Some(style) => Some(CoverChoice::Generated(style)),
-        None => Some(CoverChoice::Picked(value.to_string())),
+    if let Some(style) = CoverStyle::from_key(value) {
+        return Some(CoverChoice::Generated(style));
     }
+    let valid_image = std::path::Path::new(value).is_absolute()
+        || value.starts_with("https://")
+        || value.starts_with("http://")
+        || value.starts_with("local-art:")
+        || value.starts_with("link-playlist-art:");
+    valid_image.then(|| CoverChoice::Picked(value.to_string()))
 }
 
 // what clicking inside the library page asked the shell to do

@@ -156,6 +156,12 @@ impl Downloads {
         self.root().join(dir_name(id))
     }
 
+    pub fn audio_path(&self, id: &str) -> PathBuf {
+        let dir = self.track_dir(id);
+        let meta = fs::read(dir.join("track.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        audio_file(&dir, meta.as_ref())
+    }
+
     pub fn set_root(&self, new_root: Option<PathBuf>) {
         let target = new_root.unwrap_or_else(|| Self::default_root(&self.profile));
         *self.root.write().unwrap() = target;
@@ -200,7 +206,8 @@ impl Downloads {
             let Ok(data) = fs::read(path.join("track.json")) else { continue };
             let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&data) else { continue };
             let Ok(song) = serde_json::from_value::<SongItem>(meta["song"].clone()) else { continue };
-            let Ok(file) = fs::metadata(path.join("audio")) else { continue };
+            let audio_path = audio_file(&path, Some(&meta));
+            let Ok(file) = fs::metadata(&audio_path) else { continue };
             let bytes = file.len();
             if dir_name(&song.id) == name && file.is_file() && bytes > 0 && meta["bytes"].as_u64() == Some(bytes) {
                 let has_lyrics = read_lyrics(&path).is_some();
@@ -507,7 +514,9 @@ impl Downloads {
     }
 
     pub fn commit(&self, song: &SongItem, generation: u64, pending: &Pending, meta: &StreamMeta, duration: Option<f64>, bytes: u64) -> io::Result<()> {
-        if bytes == 0 || fs::metadata(pending.audio())?.len() != bytes {
+        let file_name = pending.current_audio_name();
+        let src_audio = pending.0.join(&file_name);
+        if bytes == 0 || fs::metadata(&src_audio)?.len() != bytes {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Incomplete audio file"));
         }
         let downloaded_at = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
@@ -516,7 +525,7 @@ impl Downloads {
             "song": song, "bytes": bytes, "duration": duration,
             "loudness": meta.loudness_db, "codec": meta.codec,
             "mime": meta.mime, "sampleRate": meta.sample_rate, "bitrate": meta.bitrate,
-            "downloadedAt": downloaded_at,
+            "downloadedAt": downloaded_at, "fileName": file_name,
         }))?;
         index.sync_all()?;
         drop(index);
@@ -562,12 +571,12 @@ impl Downloads {
         let entries = self.entries.lock().unwrap();
         let Status::Ready { bytes } = entries.get(&song.id)?.row.status else { return None };
         let path = self.root().join(dir_name(&song.id));
-        let buffer = StreamBuffer::from_file(path.join("audio"))?;
+        let index = fs::read(path.join("track.json")).ok()?;
+        let index: serde_json::Value = serde_json::from_slice(&index).ok()?;
+        let buffer = StreamBuffer::from_file(audio_file(&path, Some(&index)))?;
         if buffer.len() != bytes {
             return None;
         }
-        let index = fs::read(path.join("track.json")).ok()?;
-        let index: serde_json::Value = serde_json::from_slice(&index).ok()?;
         let loudness_db = index["loudness"].as_f64();
         Some(Playable {
             buffer, duration: index["duration"].as_f64(), loudness_db,
@@ -610,11 +619,69 @@ pub(crate) fn offline_song(entry: &Download) -> Option<SongItem> {
     Some(song)
 }
 
+const KNOWN_EXTS: &[&str] = &["flac", "m4a", "opus", "mp3", "ogg", "webm", "wav"];
+
+pub(crate) fn ext_for(mime: Option<&str>, codec: Option<&str>) -> &'static str {
+    let m = mime.unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let c = codec.unwrap_or("").trim().to_ascii_lowercase();
+    if m.contains("flac") || c.contains("flac") {
+        "flac"
+    } else if m.contains("mpeg") || m.contains("mp3") || c.contains("mp3") || c.contains("mpeg") {
+        "mp3"
+    } else if m.contains("opus") || c.contains("opus") {
+        "opus"
+    } else if m.contains("ogg") || c.contains("vorbis") {
+        "ogg"
+    } else if m.contains("webm") || c.contains("webm") {
+        "webm"
+    } else if m.contains("wav") || c.contains("wav") || c.contains("pcm") {
+        "wav"
+    } else {
+        "m4a"
+    }
+}
+
+pub(crate) fn audio_file(dir: &Path, meta: Option<&serde_json::Value>) -> PathBuf {
+    if let Some(name) = meta.and_then(|m| m["fileName"].as_str()).filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\')) {
+        let p = dir.join(name);
+        if p.is_file() {
+            return p;
+        }
+    }
+    for ext in KNOWN_EXTS {
+        let p = dir.join(format!("audio.{ext}"));
+        if p.is_file() {
+            return p;
+        }
+    }
+    dir.join("audio")
+}
+
 pub(crate) struct Pending(PathBuf);
 
 impl Pending {
     pub fn audio(&self) -> PathBuf {
         self.0.join("audio")
+    }
+
+    pub fn current_audio_name(&self) -> String {
+        for ext in KNOWN_EXTS {
+            let name = format!("audio.{ext}");
+            if self.0.join(&name).is_file() {
+                return name;
+            }
+        }
+        "audio".to_string()
+    }
+
+    pub fn rename_with_ext(&self, mime: Option<&str>, codec: Option<&str>) -> io::Result<PathBuf> {
+        let ext = ext_for(mime, codec);
+        let src = self.audio();
+        let dest = self.0.join(format!("audio.{ext}"));
+        if src.is_file() && src != dest {
+            fs::rename(&src, &dest)?;
+        }
+        Ok(dest)
     }
 
     pub fn write_lyrics(&self, lyrics: &Lyrics) -> io::Result<()> {

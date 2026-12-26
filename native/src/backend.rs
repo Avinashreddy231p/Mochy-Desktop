@@ -2655,7 +2655,7 @@ fn merge_downloads_into_local(tracks: &mut Vec<mochy_core::local::LocalTrack>, d
         if existing.contains(&dl.song.id) {
             continue;
         }
-        let audio_path = downloads.track_dir(&dl.song.id).join("audio");
+        let audio_path = downloads.audio_path(&dl.song.id);
         if !audio_path.is_file() {
             continue;
         }
@@ -3402,17 +3402,19 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
             crate::diag::log(&format!("Couldn't save offline about metadata for {}: {error}", song.id));
         }
     }
+    // give the downloaded audio its real extension (.flac, .m4a, .opus, .mp3, ...) before tagging so lofty and other players recognize it natively
+    let audio_dest = pending.rename_with_ext(meta.mime.as_deref(), Some(&meta.codec)).unwrap_or_else(|_| pending.audio());
     // embed all available metadata (title, artist, album, genre, date, credits, label, about, lyrics, cover) into the audio file
     let plain_lyrics = lyrics.as_ref().map(|l| l.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"));
     if let Err(error) = mochy_core::song_about::embed_audio_tags(
-        &pending.audio(),
+        &audio_dest,
         song,
         about.as_ref(),
         plain_lyrics.as_deref(),
         cover.as_deref(),
     ) {
         crate::diag::log(&format!("Skipping embedded tags for {}: {error}", song.id));
-    } else if let Ok(stat) = std::fs::metadata(pending.audio()) {
+    } else if let Ok(stat) = std::fs::metadata(&audio_dest) {
         bytes = stat.len();
         meta.file_size = Some(bytes);
     }
