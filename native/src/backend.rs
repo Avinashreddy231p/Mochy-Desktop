@@ -1714,9 +1714,7 @@ impl Backend {
                                                 let audio_path = dl_store.audio_path(&song_for_save.id);
                                                 if audio_path.is_file() {
                                                     let cover_bytes = std::fs::read(dl_store.track_dir(&song_for_save.id).join("cover.jpg")).ok();
-                                                    let lyrics_text = dl_store.lyrics(&song_for_save).map(|l| {
-                                                        l.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n")
-                                                    });
+                                                    let lyrics_text = dl_store.lyrics(&song_for_save).map(|l| l.to_lrc());
                                                     if let Err(error) = mochy_core::song_about::embed_audio_tags(
                                                         &audio_path,
                                                         &song_for_save,
@@ -3424,13 +3422,13 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
     }
     // give the downloaded audio the song's real name and extension (<title>.flac, <title>.m4a, ...) before tagging
     let audio_dest = pending.rename_with_ext(&song.title, meta.mime.as_deref(), Some(&meta.codec)).unwrap_or_else(|_| pending.audio());
-    // embed all available metadata (title, artist, album, genre, date, credits, label, about, lyrics, cover) into the audio file
-    let plain_lyrics = lyrics.as_ref().map(|l| l.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"));
+    // embed all available metadata (title, artist, album, genre, date, credits, label, about, synced LRC lyrics, cover) into the audio file
+    let synced_lyrics = lyrics.as_ref().map(|l| l.to_lrc());
     if let Err(error) = mochy_core::song_about::embed_audio_tags(
         &audio_dest,
         song,
         about.as_ref(),
-        plain_lyrics.as_deref(),
+        synced_lyrics.as_deref(),
         cover.as_deref(),
     ) {
         crate::diag::log(&format!("Skipping embedded tags for {}: {error}", song.id));

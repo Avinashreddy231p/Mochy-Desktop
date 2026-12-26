@@ -239,6 +239,43 @@ pub struct Lyrics {
 }
 
 impl Lyrics {
+    // formats lyrics as enhanced word-synced LRC ([mm:ss.xx]<mm:ss.xx>word ...) when word timings exist,
+    // standard line-synced LRC ([mm:ss.xx]text) when line-timed, or plain lines otherwise
+    pub fn to_lrc(&self) -> String {
+        fn stamp(secs: f64) -> String {
+            let total_cs = (secs.max(0.0) * 100.0).round() as u64;
+            let mins = total_cs / 6000;
+            let rem_s = (total_cs / 100) % 60;
+            let cs = total_cs % 100;
+            format!("{mins:02}:{rem_s:02}.{cs:02}")
+        }
+        if !self.is_synced && self.sync == LyricsSync::Plain {
+            return self.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n");
+        }
+        self.lines
+            .iter()
+            .map(|line| {
+                let line_tag = format!("[{}]", stamp(line.time));
+                if !line.words.is_empty() {
+                    let mut body = String::new();
+                    for word in &line.words {
+                        body.push('<');
+                        body.push_str(&stamp(word.start));
+                        body.push('>');
+                        body.push_str(&word.text);
+                        if word.space_after {
+                            body.push(' ');
+                        }
+                    }
+                    format!("{line_tag}{body}")
+                } else {
+                    format!("{line_tag}{}", line.text)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn new(lines: Vec<LyricLine>, sync: LyricsSync, provider: LyricsProvider) -> Self {
         let is_synced = sync != LyricsSync::Plain;
         let has_duet = lines.iter().any(|l| l.is_opposite_voice)
