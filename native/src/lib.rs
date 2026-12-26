@@ -334,7 +334,10 @@ struct MiniPlayerWindow {
     edge: Option<ResizeDirection>,
     lyric_motion: shell::mini_player::LyricMotion,
     q_drag: shell::mini_player::QueueDrag,
+    stats_state: shell::mini_player::MiniStatsState,
     last_frame: Instant,
+    #[cfg(target_os = "windows")]
+    last_topmost: Instant,
     dirty: bool,
     next_wake: Option<Instant>,
 }
@@ -736,12 +739,28 @@ impl ApplicationHandler for App {
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(m) = &mut r.mini {
+            #[cfg(target_os = "windows")]
+            if m.pinned && now.saturating_duration_since(m.last_topmost) >= Duration::from_millis(400) {
+                m.last_topmost = now;
+                Running::reassert_mini_topmost(&m.window);
+            }
             let hover_exp = shell::mini_player::hover_expand(&r.shell);
             let delay = shell::mini_player::collapse_delay(&r.shell);
             let busy = m.ui.dragging(ui::id("mini-seek")) || m.q_drag.dragging.is_some();
             let real_inside = Running::real_cursor_in_window(&m.window);
             if m.notch.tick_collapse(now, delay, hover_exp, real_inside, busy) {
                 m.dirty = true;
+            }
+            // keep checking real OS cursor while expanded so hover-exit always collapses even if Windows drops CursorLeft
+            if m.notch.docked && m.notch.expanded && !busy {
+                let poll_at = match m.notch.leave_at {
+                    Some(at) => (at + delay).min(now + Duration::from_millis(80)),
+                    None => now + Duration::from_millis(80),
+                };
+                m.next_wake = Some(match m.next_wake {
+                    Some(cur) => cur.min(poll_at),
+                    None => poll_at,
+                });
             }
             if m.dirty || m.next_wake.is_some_and(|at| now >= at) {
                 m.dirty = false;
@@ -1461,7 +1480,10 @@ impl Running {
             edge: None,
             lyric_motion: shell::mini_player::LyricMotion::default(),
             q_drag: shell::mini_player::QueueDrag::default(),
+            stats_state: shell::mini_player::MiniStatsState::default(),
             last_frame: Instant::now(),
+            #[cfg(target_os = "windows")]
+            last_topmost: Instant::now(),
             dirty: true,
             next_wake: None,
         });
@@ -1520,6 +1542,11 @@ impl Running {
             }
             WindowEvent::Focused(false) => {
                 mini.q_drag = shell::mini_player::QueueDrag::default();
+                #[cfg(target_os = "windows")]
+                if mini.pinned {
+                    mini.last_topmost = Instant::now();
+                    Self::reassert_mini_topmost(&mini.window);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let sz = shell::mini_player::size_scale(&self.shell);
@@ -1602,6 +1629,7 @@ impl Running {
                     let _ = mini.window.drag_window();
                 } else {
                     mini.ui.pointer_button(down);
+                    mini.window.request_redraw();
                 }
                 mini.dirty = true;
             }
@@ -1732,8 +1760,10 @@ impl Running {
             mini.notch.morph,
             &mut mini.lyric_motion,
             &mut mini.q_drag,
+            mini.stats_state,
             time,
         );
+        mini.stats_state.scroll_queue_to_now = false;
         let ui_moving = mini.ui.end();
 
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1763,7 +1793,7 @@ impl Running {
                 }
                 return;
             }
-            shell::mini_player::MiniAction::OpenDetails => {
+            shell::mini_player::MiniAction::OpenDetails | shell::mini_player::MiniAction::OpenNowPlaying => {
                 self.raise_window(event_loop, None);
                 self.dirty = true;
             }
@@ -1787,7 +1817,58 @@ impl Running {
             }
             shell::mini_player::MiniAction::SetPanel(show_queue) => {
                 if let Some(m) = self.mini.as_mut() {
+                    if show_queue && !m.show_queue {
+                        m.stats_state.scroll_queue_to_now = true;
+                    }
                     m.show_queue = show_queue;
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::ToggleStatScore => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.stats_state.show_score = !m.stats_state.show_score;
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::ToggleStatTime => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.stats_state.show_time = !m.stats_state.show_time;
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::ToggleStatSize => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.stats_state.show_size = !m.stats_state.show_size;
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::ToggleAddMenu => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.stats_state.show_add_menu = !m.stats_state.show_add_menu;
+                    if m.stats_state.show_add_menu {
+                        m.stats_state.show_src_menu = false;
+                    }
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::CloseAddMenu => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.stats_state.show_add_menu = false;
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::ToggleSrcMenu => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.stats_state.show_src_menu = !m.stats_state.show_src_menu;
+                    if m.stats_state.show_src_menu {
+                        m.stats_state.show_add_menu = false;
+                    }
+                    m.dirty = true;
+                }
+            }
+            shell::mini_player::MiniAction::CloseSrcMenu => {
+                if let Some(m) = self.mini.as_mut() {
+                    m.stats_state.show_src_menu = false;
                     m.dirty = true;
                 }
             }
@@ -1840,6 +1921,8 @@ impl Running {
             shell::mini_player::MiniAction::None => {}
         }
 
+        // mirror any state change back to the main window immediately so both stay in sync
+        self.dirty = true;
         if let Some(m) = self.mini.as_mut() {
             let mut wake = if morphing {
                 Some(now + Duration::from_millis(24))
@@ -1848,7 +1931,16 @@ impl Running {
             } else {
                 shell::mini_player::next_wakeup(&self.shell).map(|d| now + d)
             };
-            if let Some(leave_at) = m.notch.leave_at {
+            if m.notch.docked && m.notch.expanded {
+                let poll_at = match m.notch.leave_at {
+                    Some(at) => (at + shell::mini_player::collapse_delay(&self.shell)).min(now + Duration::from_millis(80)),
+                    None => now + Duration::from_millis(80),
+                };
+                wake = Some(match wake {
+                    Some(cur) => cur.min(poll_at),
+                    None => poll_at,
+                });
+            } else if let Some(leave_at) = m.notch.leave_at {
                 let collapse_at = leave_at + shell::mini_player::collapse_delay(&self.shell);
                 wake = Some(match wake {
                     Some(cur) => cur.min(collapse_at),
@@ -2069,6 +2161,24 @@ fn spawn_global_hotkeys(wake: backend::Wake) -> Arc<std::sync::atomic::AtomicU8>
     pending
 }
 
+// re-asserts HWND_TOPMOST without stealing focus so the pinned notch stays above the Windows taskbar even after taskbar clicks
+#[cfg(target_os = "windows")]
+fn reassert_mini_topmost(window: &Window) {
+    let Some(hwnd) = window_hwnd(window) else { return };
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(hwnd: *mut std::ffi::c_void, after: *mut std::ffi::c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    const HWND_TOPMOST: *mut std::ffi::c_void = -1isize as *mut std::ffi::c_void;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+
 // applies Win32 extended styles for opacity, hiding from taskbar/Alt+Tab, and click-through ghost mode
 #[cfg(target_os = "windows")]
 fn apply_mini_window_style(window: &Window, alpha: u8, hide_taskbar: bool, click_through: bool) {
@@ -2078,6 +2188,7 @@ fn apply_mini_window_style(window: &Window, alpha: u8, hide_taskbar: bool, click
         fn GetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32) -> i32;
         fn SetWindowLongW(hwnd: *mut std::ffi::c_void, index: i32, val: i32) -> i32;
         fn SetLayeredWindowAttributes(hwnd: *mut std::ffi::c_void, key: u32, alpha: u8, flags: u32) -> i32;
+        fn SetWindowPos(hwnd: *mut std::ffi::c_void, after: *mut std::ffi::c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     }
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_LAYERED: i32 = 0x0008_0000;
@@ -2085,6 +2196,11 @@ fn apply_mini_window_style(window: &Window, alpha: u8, hide_taskbar: bool, click
     const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
     const WS_EX_APPWINDOW: i32 = 0x0004_0000;
     const LWA_ALPHA: u32 = 0x0000_0002;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
 
     unsafe {
         let mut ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -2102,6 +2218,16 @@ fn apply_mini_window_style(window: &Window, alpha: u8, hide_taskbar: bool, click
         }
         SetWindowLongW(hwnd, GWL_EXSTYLE, ex);
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+        // flush extended style change immediately so toggling click-through OFF restores mouse input right away
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
 }
 

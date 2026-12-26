@@ -1717,9 +1717,9 @@ fn mini_pill_row<'a>(
 fn mini_player_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     use super::settings_prefs::{
         mini_click_through, mini_collapse_delay_id, mini_default_mode, mini_hide_taskbar,
-        mini_hover_expand, mini_karaoke, mini_notch_content, mini_notch_ears, mini_notch_height_id,
-        mini_notch_max_w_id, mini_notch_style, mini_opacity, mini_player_scale, mini_player_size,
-        mini_show_on_launch, MINI_OPACITIES, MINI_PLAYER_SIZES,
+        mini_hover_expand, mini_karaoke, mini_lyrics_size_id, mini_notch_content, mini_notch_ears,
+        mini_notch_height_id, mini_notch_max_w_id, mini_notch_style, mini_opacity,
+        mini_player_scale, mini_player_size, mini_show_on_launch, MINI_OPACITIES, MINI_PLAYER_SIZES,
     };
 
     // size
@@ -1875,6 +1875,20 @@ fn mini_player_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> 
         &cur_delay,
     );
 
+    // lyrics text size
+    let cur_lsize = mini_lyrics_size_id(&shell.settings).to_string();
+    let r_lsize = mini_pill_row(
+        ui,
+        shell,
+        dirty,
+        "ap-mini-lsize",
+        "Lyrics size",
+        "Font size of lyrics inside the expanded mini player",
+        "miniLyricsSize",
+        &[("xs", "XS"), ("sm", "Small"), ("normal", "Normal"), ("lg", "Large"), ("xl", "XL"), ("xxl", "2XL"), ("xxxl", "3XL")],
+        &cur_lsize,
+    );
+
     // default open mode
     let cur_def = mini_default_mode(&shell.settings).to_string();
     let r_default = mini_pill_row(
@@ -1899,7 +1913,7 @@ fn mini_player_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> 
     let (r_karaoke, f_karaoke) = toggle_row(ui, id("ap-mini-karaoke"), Some("lyrics"), "Karaoke fill", karaoke);
     let (r_hover, f_hover) = toggle_row(ui, id("ap-mini-hover"), Some("pointer"), "Hover auto-expand", hover_exp);
     let (r_tb, f_tb) = toggle_row(ui, id("ap-mini-tb"), Some("winMin"), "Hide from taskbar & Alt+Tab", hide_tb);
-    let (r_ghost, f_ghost) = toggle_row(ui, id("ap-mini-ghost"), Some("lock"), "Click-through (ghost) mode", ghost);
+    let (r_ghost, f_ghost) = toggle_row(ui, id("ap-mini-ghost"), Some("lock"), "Click-through / Ghost (Ctrl+Alt+G)", ghost);
     let (r_launch, f_launch) = toggle_row(ui, id("ap-mini-launch"), Some("pip"), "Show on launch", on_launch);
 
     if f_karaoke {
@@ -1925,6 +1939,8 @@ fn mini_player_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> 
 
     card_group()
         .child(r_size)
+        .child(row_divider())
+        .child(r_lsize)
         .child(row_divider())
         .child(r_opacity)
         .child(row_divider())

@@ -41,6 +41,14 @@ impl ModulesUi {
         self.mono_busy = false;
         self.monochrome = Some(status);
     }
+
+    pub fn mono_enabled(&self) -> bool {
+        self.monochrome.as_ref().map_or(true, |s| s.enabled)
+    }
+
+    pub fn mono_stream_quality(&self) -> monochrome::Quality {
+        self.monochrome.as_ref().map_or(monochrome::Quality::Lossless, |s| s.stream_quality)
+    }
 }
 
 pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
@@ -373,9 +381,41 @@ fn monochrome_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .child(text(q.label(), bold(12.0, if on { Color::BLACK } else { TEXT }))),
         );
     }
+    let stream_att = status.as_ref().map_or(monochrome::DEFAULT_STREAM_ATTEMPTS, |s| s.stream_attempts);
+    let dl_att = status.as_ref().map_or(monochrome::DEFAULT_DOWNLOAD_ATTEMPTS, |s| s.download_attempts);
+    let mut stream_att_chips = row().gap(6.0).wrap();
+    for (idx, &n) in monochrome::ATTEMPT_PRESETS.iter().enumerate() {
+        let chip = id_at("mono-sa", idx);
+        let on = n == stream_att;
+        if ui.clicked(chip) && !on {
+            shell.backend.monochrome_set_stream_attempts(n);
+        }
+        let lit_q = hover(ui, chip);
+        stream_att_chips = stream_att_chips.child(
+            row().id(chip).px(11.0).py(5.0).radius(999.0)
+                .bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit_q) })
+                .child(text(format!("{n}"), bold(12.0, if on { Color::BLACK } else { TEXT }))),
+        );
+    }
+    let mut dl_att_chips = row().gap(6.0).wrap();
+    for (idx, &n) in monochrome::ATTEMPT_PRESETS.iter().enumerate() {
+        let chip = id_at("mono-da", idx);
+        let on = n == dl_att;
+        if ui.clicked(chip) && !on {
+            shell.backend.monochrome_set_download_attempts(n);
+        }
+        let lit_q = hover(ui, chip);
+        dl_att_chips = dl_att_chips.child(
+            row().id(chip).px(11.0).py(5.0).radius(999.0)
+                .bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit_q) })
+                .child(text(format!("{n}"), bold(12.0, if on { Color::BLACK } else { TEXT }))),
+        );
+    }
     details = details
         .child(col().gap(6.0).child(text("Streaming quality", bold(12.5, TEXT_SECONDARY))).child(stream_chips))
-        .child(col().gap(6.0).child(text("Download quality", bold(12.5, TEXT_SECONDARY))).child(dl_chips));
+        .child(col().gap(6.0).child(text("Download quality", bold(12.5, TEXT_SECONDARY))).child(dl_chips))
+        .child(col().gap(6.0).child(text("Streaming timeouts before fallback", bold(12.5, TEXT_SECONDARY))).child(stream_att_chips))
+        .child(col().gap(6.0).child(text("Download timeouts before fallback", bold(12.5, TEXT_SECONDARY))).child(dl_att_chips));
     let servers = status.as_ref().map(|s| s.servers.clone()).unwrap_or_default();
     for (i, srv) in servers.iter().enumerate() {
         let kind = match srv.server.kind {

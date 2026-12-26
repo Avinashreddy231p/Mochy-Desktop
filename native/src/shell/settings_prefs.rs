@@ -289,6 +289,22 @@ pub(crate) fn mini_show_on_launch(settings: &AppSettings) -> bool {
     pref_bool(settings, &["appearance", "miniShowOnLaunch"], false)
 }
 
+pub(crate) fn mini_lyrics_size_id(settings: &AppSettings) -> &str {
+    pref_str(settings, &["appearance", "miniLyricsSize"], "normal")
+}
+
+pub(crate) fn mini_lyrics_font_size(settings: &AppSettings) -> f32 {
+    match mini_lyrics_size_id(settings) {
+        "xs" => 11.5,
+        "sm" => 13.0,
+        "lg" => 17.5,
+        "xl" => 20.5,
+        "xxl" => 24.0,
+        "xxxl" => 28.0,
+        _ => 15.0,
+    }
+}
+
 pub(crate) fn set_pref(settings: &mut AppSettings, path: &[&str], val: Value) {
     if !settings.prefs.is_object() {
         settings.prefs = json!({});

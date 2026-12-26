@@ -787,14 +787,22 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             let details_y = if rise > 0.0 { group_rect.bottom() - details_h } else { group_rect.y };
             let mrect = Rect::new(group_rect.x, menu_y, menu_w, menu_h);
             let drect = Rect::new(group_rect.x + menu_w + gap, details_y, details_w, details_h);
-            let mut mpanel = panel(id("sheet-panel"), open, rise, menu_w, menu_h, PAD, glass);
-            for child in menu_body {
-                mpanel = mpanel.child(child);
-            }
-            let mut dpanel = panel(id("sheet-details-panel"), open, rise, details_w, details_h, PAD, glass);
-            for child in details_body {
-                dpanel = dpanel.child(child);
-            }
+            let m_inner = col()
+                .scroll_y(id("sheet-menu-scroll"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(GAP)
+                .children(menu_body);
+            let mpanel = panel(id("sheet-panel"), open, rise, menu_w, menu_h, PAD, glass).child(m_inner);
+            let d_inner = col()
+                .scroll_y(id("sheet-details-scroll"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(GAP)
+                .children(details_body);
+            let dpanel = panel(id("sheet-details-panel"), open, rise, details_w, details_h, PAD, glass).child(d_inner);
             ui.render(scene, text_system, mpanel, mrect);
             ui.render(scene, text_system, dpanel, drect);
             return;

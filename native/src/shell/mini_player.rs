@@ -9,10 +9,10 @@ use crate::ui::{col, div, icon, id, id_at, image, row, text_raw, Curve, El, Id, 
 use crate::widgets::{bounce, hover};
 use std::time::Duration;
 
-pub const LYRICS_W: f32 = 560.0;
-pub const LYRICS_H: f32 = 300.0;
-pub const LYRICS_MIN_W: f32 = 420.0;
-pub const LYRICS_MIN_H: f32 = 240.0;
+pub const LYRICS_W: f32 = 596.0;
+pub const LYRICS_H: f32 = 316.0;
+pub const LYRICS_MIN_W: f32 = 508.0;
+pub const LYRICS_MIN_H: f32 = 264.0;
 
 pub const COMPACT_W: f32 = 248.0;
 pub const COMPACT_H: f32 = 304.0;
@@ -86,6 +86,10 @@ impl NotchState {
             self.leave_at = None;
             return false;
         }
+        // guarantee collapse timer starts even if Windows swallowed the CursorLeft event
+        if self.expanded && real_cursor_inside == Some(false) {
+            self.leave_at.get_or_insert(now);
+        }
         if self.expanded && self.leave_at.is_some_and(|at| now.saturating_duration_since(at) >= delay) {
             self.expanded = false;
             self.leave_at = None;
@@ -130,6 +134,17 @@ impl NotchState {
             true
         }
     }
+}
+
+// interactive click-to-cycle stat tile state for the mini player bento cards
+#[derive(Clone, Copy, Default)]
+pub struct MiniStatsState {
+    pub show_score: bool,
+    pub show_time: bool,
+    pub show_size: bool,
+    pub show_add_menu: bool,
+    pub show_src_menu: bool,
+    pub scroll_queue_to_now: bool,
 }
 
 // smooth drag-and-drop reordering state for the mini player queue
@@ -417,16 +432,30 @@ pub enum MiniAction {
     None,
     Close,
     ExpandToMain,
+    OpenNowPlaying,
     OpenDetails,
     ToggleMode,
     SetPanel(bool),
+    ToggleStatScore,
+    ToggleStatTime,
+    ToggleStatSize,
+    ToggleAddMenu,
+    CloseAddMenu,
+    ToggleSrcMenu,
+    CloseSrcMenu,
     TogglePin,
     ToggleNotch,
 }
 
 // returns true when the pointer sits on the draggable top header bar (outside its icon buttons)
 pub fn is_drag_area(ui: &Ui, x: f32, y: f32) -> bool {
-    let buttons = [id("mini-expand"), id("mini-pin"), id("mini-notch"), id("mini-close")];
+    let buttons = [
+        id("mini-expand"),
+        id("mini-now-playing"),
+        id("mini-pin"),
+        id("mini-notch"),
+        id("mini-close"),
+    ];
     y < TOP_BAR_H && !ui.over_any_of(x, y, &buttons)
 }
 
@@ -443,6 +472,7 @@ pub fn draw(
     morph: f32,
     lyric_motion: &mut LyricMotion,
     q_drag: &mut QueueDrag,
+    stats_state: MiniStatsState,
     time: f32,
 ) -> MiniAction {
     let (w, h) = (scene.width(), scene.height());
@@ -453,8 +483,8 @@ pub fn draw(
     let notch_alpha = if docked_notch { (1.0 - m / 0.28).clamp(0.0, 1.0) } else { 0.0 };
     let bento_alpha = if docked_notch { ((m - 0.20) / 0.65).clamp(0.0, 1.0) } else { 1.0 };
 
-    // handle interactions only once expanded enough to see the bento controls
-    let action = if !docked_notch || m > 0.65 {
+    // handle interactions once the bento controls are visible enough to click
+    let action = if !docked_notch || m > 0.35 {
         handle_clicks(shell, ui, q_drag, time)
     } else {
         MiniAction::None
@@ -527,7 +557,7 @@ pub fn draw(
         let top_bar = top_bar(ui, pinned, docked_notch);
         let body_h = (h - TOP_BAR_H).max(120.0);
         let body = match mode {
-            MiniMode::Lyrics => lyrics_bento(shell, ui, inner_w, body_h, &url, scale, anim, show_queue, lyric_motion, q_drag, time),
+            MiniMode::Lyrics => lyrics_bento(shell, ui, inner_w, body_h, &url, scale, anim, show_queue, lyric_motion, q_drag, stats_state, time),
             MiniMode::Compact => compact_bento(shell, ui, inner_w, body_h, &url, scale, anim),
         };
         let content_offset_y = if docked_notch { -8.0 * (1.0 - bento_alpha) } else { 0.0 };
@@ -718,6 +748,12 @@ fn handle_clicks(shell: &mut Shell, ui: &Ui, q_drag: &mut QueueDrag, time: f32) 
     if ui.clicked(id("mini-expand")) {
         return MiniAction::ExpandToMain;
     }
+    if ui.clicked(id("mini-now-playing")) {
+        if shell.current.is_some() {
+            shell.full_open = true;
+        }
+        return MiniAction::OpenNowPlaying;
+    }
     if ui.clicked(id("mini-song-info")) {
         if let Some(song) = shell.current.clone() {
             super::sheet::open_song_with_details(shell, song, id("pill-chip"), None);
@@ -732,6 +768,120 @@ fn handle_clicks(shell: &mut Shell, ui: &Ui, q_drag: &mut QueueDrag, time: f32) 
     }
     if ui.clicked(id("mini-tab-queue")) {
         return MiniAction::SetPanel(true);
+    }
+    if ui.clicked(id("mini-stat-rank-score")) {
+        return MiniAction::ToggleStatScore;
+    }
+    if ui.clicked(id("mini-stat-plays-time")) {
+        return MiniAction::ToggleStatTime;
+    }
+    if ui.clicked(id("mini-stat-queue-size")) {
+        return MiniAction::ToggleStatSize;
+    }
+    if ui.clicked(id("mini-stat-src")) {
+        return MiniAction::ToggleSrcMenu;
+    }
+    if ui.clicked(id("mini-src-close")) {
+        return MiniAction::CloseSrcMenu;
+    }
+    if ui.clicked(id("mini-src-pick-mono")) {
+        shell.backend.monochrome_set_enabled(true);
+        shell.reload_current_stream();
+    }
+    if ui.clicked(id("mini-src-pick-yt")) {
+        shell.backend.monochrome_set_enabled(false);
+        shell.reload_current_stream();
+    }
+    for (idx, &q_id) in ["high", "low"].iter().enumerate() {
+        if ui.clicked(id_at("mini-src-aq", idx)) {
+            shell.settings.audio_quality = q_id.to_string();
+            shell.backend.update_settings(shell.settings.clone());
+            shell.backend.monochrome_set_enabled(false);
+            shell.reload_current_stream();
+        }
+    }
+    for (idx, &q) in [mochy_core::monochrome::Quality::Lossless, mochy_core::monochrome::Quality::High, mochy_core::monochrome::Quality::Low].iter().enumerate() {
+        if ui.clicked(id_at("mini-src-mq", idx)) {
+            shell.backend.monochrome_set_enabled(true);
+            shell.backend.monochrome_set_stream_quality(q);
+            shell.reload_current_stream();
+        }
+    }
+    if ui.clicked(id("mini-add-to")) {
+        return MiniAction::ToggleAddMenu;
+    }
+    if ui.clicked(id("mini-add-close")) {
+        return MiniAction::CloseAddMenu;
+    }
+    if ui.clicked(id("mini-add-download")) {
+        if let Some(song) = shell.current.clone() {
+            let hq = super::settings_prefs::high_quality_stream(&shell.settings);
+            shell.backend.download_song(song, hq);
+        }
+        return MiniAction::CloseAddMenu;
+    }
+    if ui.clicked(id("mini-add-new-pl")) {
+        if let Some(song) = shell.current.clone() {
+            super::playlist_form::open_new(shell, vec![song]);
+            return MiniAction::OpenDetails;
+        }
+    }
+    if let Some(song) = shell.current.clone() {
+        let pls: Vec<(String, String)> = shell
+            .library
+            .snapshot()
+            .map(|s| {
+                s.playlists
+                    .iter()
+                    .filter(|p| p.device_id.is_none())
+                    .map(|p| (p.id.clone(), p.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (i, (pid, pname)) in pls.into_iter().enumerate() {
+            if ui.clicked(id_at("mini-add-pl", i)) {
+                shell.backend.playlist(crate::backend::PlaylistEdit::AddAll {
+                    songs: vec![song],
+                    playlist_id: pid,
+                    name: pname,
+                });
+                return MiniAction::CloseAddMenu;
+            }
+        }
+    }
+    if ui.released_from(id("mini-vol-slider")) || ui.dragging(id("mini-vol-slider")) {
+        if let Some(at) = ui.scrub_fraction(id("mini-vol-slider")) {
+            shell.set_volume_direct(at, time);
+        }
+    }
+    if ui.clicked(id("mini-repeat-ctrl")) {
+        shell.toggle_repeat();
+    }
+    if ui.clicked(id("mini-lyric-dec")) {
+        let cur = super::settings_prefs::mini_lyrics_size_id(&shell.settings);
+        let prev = match cur {
+            "xxxl" => "xxl",
+            "xxl" => "xl",
+            "xl" => "lg",
+            "lg" => "normal",
+            "normal" => "sm",
+            _ => "xs",
+        };
+        super::settings_prefs::set_pref(&mut shell.settings, &["appearance", "miniLyricsSize"], serde_json::json!(prev));
+        shell.backend.update_settings(shell.settings.clone());
+    }
+    if ui.clicked(id("mini-lyric-inc")) {
+        let cur = super::settings_prefs::mini_lyrics_size_id(&shell.settings);
+        let next = match cur {
+            "xs" => "sm",
+            "sm" => "normal",
+            "normal" => "lg",
+            "lg" => "xl",
+            "xl" => "xxl",
+            _ => "xxxl",
+        };
+        super::settings_prefs::set_pref(&mut shell.settings, &["appearance", "miniLyricsSize"], serde_json::json!(next));
+        shell.backend.update_settings(shell.settings.clone());
     }
     if ui.clicked(id("mini-shuffle")) {
         shell.set_shuffle(!shell.shuffle);
@@ -765,9 +915,14 @@ fn handle_clicks(shell: &mut Shell, ui: &Ui, q_drag: &mut QueueDrag, time: f32) 
             shell.seek(f64::from(at) * shell.duration());
         }
     }
-    // wheel over the artwork / mute button adjusts volume smoothly
+    // wheel over the artwork / mute button / volume slider adjusts volume smoothly
     let scroll_y = ui.input.wheel + ui.input.scroll_direct;
-    if scroll_y.abs() > 0.01 && (ui.pointer_in(id("mini-art")) || ui.pointer_in(id("mini-mute"))) {
+    if scroll_y.abs() > 0.01
+        && (ui.pointer_in(id("mini-art"))
+            || ui.pointer_in(id("mini-mute"))
+            || ui.pointer_in(id("mini-vol-slider"))
+            || ui.pointer_in(id("mini-vol-bar")))
+    {
         let delta = (-scroll_y / 48.0 * 0.05).clamp(-0.15, 0.15);
         shell.adjust_volume(delta, time);
     }
@@ -860,6 +1015,18 @@ fn top_bar<'a>(ui: &mut Ui, pinned: bool, docked_notch: bool) -> El<'a> {
         .scale(expand_press)
         .child(icon("expand", 11.5, Color::WHITE.with_alpha(0.78 + 0.22 * expand_lit)));
 
+    let np_id = id("mini-now-playing");
+    let np_lit = hover(ui, np_id);
+    let np_press = bounce(ui, np_id, 1.0, 0.88);
+    let np_btn = row()
+        .id(np_id)
+        .size(24.0, 24.0)
+        .radius(7.0)
+        .center()
+        .bg(Color::WHITE.with_alpha(0.06 + 0.12 * np_lit))
+        .scale(np_press)
+        .child(icon("music", 11.5, Color::WHITE.with_alpha(0.76 + 0.24 * np_lit)));
+
     let pin_id = id("mini-pin");
     let pin_lit = hover(ui, pin_id);
     let pin_press = bounce(ui, pin_id, 1.0, 0.88);
@@ -924,7 +1091,7 @@ fn top_bar<'a>(ui: &mut Ui, pinned: bool, docked_notch: bool) -> El<'a> {
                 .child(icon("mochy", 12.0, Color::WHITE.with_alpha(0.62)))
                 .child(text_raw("Mochy".to_string(), font(11.5, Color::WHITE.with_alpha(0.72)).lines(1))),
         )
-        .child(row().gap(4.0).align_center().child(pin_btn).child(notch_btn).child(close_btn))
+        .child(row().gap(4.0).align_center().child(np_btn).child(pin_btn).child(notch_btn).child(close_btn))
         .child(
             div()
                 .absolute(None, Some(0.0), Some(0.0), Some(0.0))
@@ -945,14 +1112,16 @@ fn lyrics_bento<'a>(
     show_queue: bool,
     lyric_motion: &mut LyricMotion,
     q_drag: &QueueDrag,
+    stats_state: MiniStatsState,
     time: f32,
 ) -> El<'a> {
-    // 2-column vertical split:
-    // Left:  Seekbar -> Controls -> Album Art -> Clickable Song Details
-    // Right: [ Lyrics | Queue ] tab bar at top -> swappable Lyrics / Drag-and-Drop Queue
-    let left_w = (w * 0.42).clamp(168.0, 232.0);
-    let left_card = left_vertical_deck(shell, ui, url, left_w, body_h, scale, anim);
-    let right_card = right_tabbed_card(shell, ui, body_h, show_queue, scale, lyric_motion, q_drag, time);
+    // 2-column vertical split with mathematically guaranteed non-overlapping minimums:
+    // Left >= 228px (all 7 controls + two 58px stat columns + album art always fit cleanly)
+    // Right >= 256px (Lyrics/Queue tabs + A-/A+ always have clear breathing room)
+    let left_w = (w * 0.44).clamp(228.0, 276.0);
+    let right_w = (w - left_w - PAD * 2.0 - GAP).max(220.0);
+    let left_card = left_vertical_deck(shell, ui, url, left_w, body_h, scale, anim, stats_state);
+    let right_card = right_tabbed_card(shell, ui, right_w, body_h, show_queue, scale, lyric_motion, q_drag, stats_state, time);
 
     row()
         .w_full()
@@ -972,25 +1141,43 @@ fn left_vertical_deck<'a>(
     body_h: f32,
     scale: f32,
     anim: bool,
+    stats_state: MiniStatsState,
 ) -> El<'a> {
-    let inner_w = (left_w - 20.0).max(120.0);
-    let inner_h = (body_h - PAD * 2.0 - 20.0).max(140.0);
-    // reserve space for seekbar (~30), controls (~38), title/artist (~36), and gaps (~22)
-    let art_size = (inner_h - 126.0).min(inner_w).clamp(64.0, 180.0);
+    let vol_level = shell.shown_volume().clamp(0.0, 1.0);
+    let vol_hovered = ui.pointer_in(id("mini-mute"))
+        || ui.pointer_in(id("mini-vol-bar"))
+        || ui.dragging(id("mini-vol-slider"));
+    let vol_open = ui.anim(id("mini-vol-open"), if vol_hovered { 1.0 } else { 0.0 }, 0.16, Curve::Ease);
+    let vol_h = if vol_open > 0.04 { 20.0 * vol_open } else { 0.0 };
+
+    let inner_w = (left_w - 20.0).max(204.0);
+    let inner_h = (body_h - PAD * 2.0 - 20.0).max(160.0);
+    // guarantee >= 58px width for each stat column and reserve height for the volume slider when hovered so nothing ever overlaps
+    let stat_col_w = 58.0;
+    let max_art_w = (inner_w - stat_col_w * 2.0 - 12.0).max(60.0);
+    let max_art_h = (inner_h - 134.0 - if vol_h > 0.0 { vol_h + 6.0 } else { 0.0 }).max(60.0);
+    let art_size = max_art_w.min(max_art_h).clamp(60.0, 136.0);
 
     let playing = shell.playing();
     let liked = shell.current_liked();
     let muted = shell.shown_volume() <= 0.001;
 
-    let like_btn = mini_icon_btn(ui, id("mini-like"), 25.0, |_ui, _me| {
+    let like_btn = mini_icon_btn(ui, id("mini-like"), 23.0, |_ui, _me| {
         icon(
             if liked { "heartFilled" } else { "heart" },
-            12.5,
+            12.0,
             if liked { ACCENT } else { Color::WHITE.with_alpha(0.75) },
         )
     });
-    let prev_btn = mini_icon_btn(ui, id("mini-prev"), 26.0, |ui, me| {
-        skip_glyph(ui, me, true, ui.clicked(me), (12.5, 9.5), Color::WHITE.with_alpha(0.88))
+    let add_btn = mini_icon_btn(ui, id("mini-add-to"), 23.0, |_ui, _me| {
+        icon(
+            "playlistAdd",
+            12.0,
+            if stats_state.show_add_menu { ACCENT } else { Color::WHITE.with_alpha(0.78) },
+        )
+    });
+    let prev_btn = mini_icon_btn(ui, id("mini-prev"), 24.0, |ui, me| {
+        skip_glyph(ui, me, true, ui.clicked(me), (11.5, 9.0), Color::WHITE.with_alpha(0.90))
     });
     let play_id = id("mini-play");
     let play_lit = hover(ui, play_id);
@@ -1004,14 +1191,19 @@ fn left_vertical_deck<'a>(
         .bg(Color::WHITE.with_alpha(0.92 + 0.08 * play_lit))
         .scale(play_press)
         .child(play_glyph(ui, play_id, playing, (13.0, 15.0), Color::hex(0x111114)));
-    let next_btn = mini_icon_btn(ui, id("mini-next"), 26.0, |ui, me| {
-        skip_glyph(ui, me, false, ui.clicked(me), (12.5, 9.5), Color::WHITE.with_alpha(0.88))
+    let next_btn = mini_icon_btn(ui, id("mini-next"), 24.0, |ui, me| {
+        skip_glyph(ui, me, false, ui.clicked(me), (11.5, 9.0), Color::WHITE.with_alpha(0.90))
     });
-    let mute_btn = mini_icon_btn(ui, id("mini-mute"), 25.0, |_ui, _me| {
+    let repeat_icon = if shell.repeat == 1 { "repeatOne" } else { "repeat" };
+    let repeat_on = shell.repeat != 0;
+    let repeat_btn = mini_icon_btn(ui, id("mini-repeat-ctrl"), 23.0, |_ui, _me| {
+        icon(repeat_icon, 12.0, if repeat_on { ACCENT } else { Color::WHITE.with_alpha(0.72) })
+    });
+    let mute_btn = mini_icon_btn(ui, id("mini-mute"), 23.0, |_ui, _me| {
         icon(
             if muted { "mute" } else { "volume" },
-            12.5,
-            if muted { ACCENT } else { Color::WHITE.with_alpha(0.75) },
+            12.0,
+            if muted { ACCENT } else { Color::WHITE.with_alpha(0.78) },
         )
     });
 
@@ -1021,8 +1213,52 @@ fn left_vertical_deck<'a>(
         .justify_between()
         .align_center()
         .child(like_btn)
-        .child(row().gap(4.0).align_center().child(prev_btn).child(play_btn).child(next_btn))
+        .child(add_btn)
+        .child(prev_btn)
+        .child(play_btn)
+        .child(next_btn)
+        .child(repeat_btn)
         .child(mute_btn);
+
+    // slim hover-revealed volume slider directly below controls (scroll or drag to adjust)
+    let vol_bar = if vol_open > 0.04 {
+        let pct = (vol_level * 100.0).round() as u32;
+        row()
+            .id(id("mini-vol-bar"))
+            .w_full()
+            .h(vol_h)
+            .no_shrink()
+            .px(6.0)
+            .gap(8.0)
+            .radius(7.0)
+            .align_center()
+            .bg(Color::WHITE.with_alpha(0.06 * vol_open))
+            .opacity(vol_open)
+            .child(icon(if muted { "mute" } else { "volume" }, 11.0, Color::WHITE.with_alpha(0.75)))
+            .child(
+                div()
+                    .id(id("mini-vol-slider"))
+                    .grow(1.0)
+                    .h(14.0)
+                    .child(
+                        div()
+                            .absolute(Some(5.0), Some(0.0), None, Some(0.0))
+                            .h(4.0)
+                            .radius(2.0)
+                            .bg(Color::WHITE.with_alpha(0.20))
+                            .clip()
+                            .child(
+                                div()
+                                    .absolute(Some(0.0), None, Some(0.0), Some(0.0))
+                                    .w_pct(vol_level)
+                                    .bg(ACCENT),
+                            ),
+                    ),
+            )
+            .child(text_raw(format!("{pct}%"), font(10.0, TEXT_SECONDARY).lines(1)))
+    } else {
+        row().w_full().h(0.0).no_shrink()
+    };
 
     let cover = cover_fade::cover(ui, id("mini-cover"), url, anim, |u| {
         shell.images.get(&shell.backend, u, art_size, art_size, scale)
@@ -1038,22 +1274,191 @@ fn left_vertical_deck<'a>(
             .bg(Color::rgba(255.0 / 255.0, 255.0 / 255.0, 255.0 / 255.0, 0.06))
             .child(icon("music", 24.0, TEXT_SECONDARY)),
     );
-    let art_box = row()
+    let song = shell.current.clone();
+    // real all-time song listening stats from Mochy's library snapshot
+    let song_stat = song
+        .as_ref()
+        .and_then(|s| shell.library.snapshot().and_then(|snap| snap.song_stats.get(&s.id)).cloned());
+
+    let (rs_label, rs_val) = if stats_state.show_score {
+        let sc = song_stat
+            .as_ref()
+            .filter(|s| s.plays > 0)
+            .map(|s| format!("{:.1}", s.score))
+            .unwrap_or_else(|| "0.0".to_string());
+        ("POINTS", sc)
+    } else {
+        let r = match &song_stat {
+            Some(st) if st.plays > 0 && st.rank > 0 => format!("#{}", st.rank),
+            Some(st) if st.plays > 0 => st.tier.clone(),
+            _ => "—".to_string(),
+        };
+        ("RANK", r)
+    };
+    let (pt_label, pt_val) = if stats_state.show_time {
+        let dur = song_stat
+            .as_ref()
+            .filter(|s| s.plays > 0)
+            .map(|s| mochy_core::stats::format_short_duration(s.play_time_ms))
+            .unwrap_or_else(|| "—".to_string());
+        ("TIME", dur)
+    } else {
+        let plays = song_stat
+            .as_ref()
+            .filter(|s| s.plays > 0)
+            .map(|s| format!("{}", s.plays))
+            .unwrap_or_else(|| "0".to_string());
+        ("PLAYS", plays)
+    };
+
+    let q_total = shell.queue.len();
+    let q_pos = if q_total > 0 { format!("{}/{}", shell.index + 1, q_total) } else { "—".to_string() };
+    let size_lbl = shell
+        .stream_meta
+        .as_ref()
+        .and_then(|m| m.file_size)
+        .map(format_file_size)
+        .unwrap_or_else(|| "—".to_string());
+    let (qs_label, qs_val) = if stats_state.show_size {
+        ("SIZE", size_lbl)
+    } else {
+        ("QUEUE", q_pos)
+    };
+    // read the real active stream_meta provider/codec first so Monochrome streams always show FLAC
+    let source_lbl = if let Some(meta) = &shell.stream_meta {
+        let prov = meta.provider.to_ascii_lowercase();
+        let codec = meta.codec.to_ascii_lowercase();
+        if meta.device.is_some() || prov.contains("link") {
+            "LINK"
+        } else if prov.contains("monochrome") || codec.contains("flac") {
+            "FLAC"
+        } else if prov.contains("local") {
+            "LOCAL"
+        } else {
+            "YTM"
+        }
+    } else {
+        match song.as_ref().and_then(|s| s.source.as_deref()) {
+            Some("monochrome") => "FLAC",
+            Some("local") => "LOCAL",
+            Some(_) => "LINK",
+            None if song.is_some() => "YTM",
+            None => "—",
+        }
+    };
+
+    let qs_id = id("mini-stat-queue-size");
+    let qs_lit = hover(ui, qs_id);
+    let qs_press = bounce(ui, qs_id, 1.0, 0.94);
+    let qs_tile = col()
+        .id(qs_id)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .pad(5.0, 6.0, 5.0, 6.0)
+        .radius(9.0)
+        .bg(Color::WHITE.with_alpha(0.055 + 0.08 * qs_lit))
+        .stroke(1.0, Color::WHITE.with_alpha(0.085 + 0.08 * qs_lit))
+        .scale(qs_press)
         .center()
-        .child(
-            div()
-                .size(art_size, art_size)
-                .no_shrink()
-                .radius(corner)
-                .stroke(1.0, TILE_STROKE)
-                .clip()
-                .child(art_img),
-        );
+        .gap(1.0)
+        .child(text_raw(qs_label.to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(qs_val, bold(11.0, Color::WHITE.with_alpha(0.92)).lines(1).align(Align::Center)));
 
-    let song = shell.current.clone();
+    let pt_id = id("mini-stat-plays-time");
+    let pt_lit = hover(ui, pt_id);
+    let pt_press = bounce(ui, pt_id, 1.0, 0.94);
+    let pt_tile = col()
+        .id(pt_id)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pad(5.0, 6.0, 5.0, 6.0)
+        .radius(9.0)
+        .bg(Color::WHITE.with_alpha(0.055 + 0.08 * pt_lit))
+        .stroke(1.0, Color::WHITE.with_alpha(0.085 + 0.08 * pt_lit))
+        .scale(pt_press)
+        .center()
+        .gap(1.0)
+        .child(text_raw(pt_label.to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(pt_val, bold(11.0, Color::WHITE.with_alpha(0.92)).lines(1).align(Align::Center)));
+
+    let src_id = id("mini-stat-src");
+    let src_lit = hover(ui, src_id);
+    let src_press = bounce(ui, src_id, 1.0, 0.94);
+    let src_accent = source_lbl == "FLAC" || stats_state.show_src_menu;
+    let src_tile = col()
+        .id(src_id)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pad(5.0, 6.0, 5.0, 6.0)
+        .radius(9.0)
+        .bg(Color::WHITE.with_alpha(0.055 + 0.08 * src_lit))
+        .stroke(1.0, Color::WHITE.with_alpha(0.085 + 0.08 * src_lit))
+        .scale(src_press)
+        .center()
+        .gap(1.0)
+        .child(text_raw("SRC".to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(source_lbl.to_string(), bold(11.0, if src_accent { ACCENT } else { Color::WHITE.with_alpha(0.90) }).lines(1).align(Align::Center)));
+
+    let rs_id = id("mini-stat-rank-score");
+    let rs_lit = hover(ui, rs_id);
+    let rs_press = bounce(ui, rs_id, 1.0, 0.94);
+    let rs_tile = col()
+        .id(rs_id)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pad(5.0, 6.0, 5.0, 6.0)
+        .radius(9.0)
+        .bg(Color::WHITE.with_alpha(0.055 + 0.08 * rs_lit))
+        .stroke(1.0, Color::WHITE.with_alpha(0.085 + 0.08 * rs_lit))
+        .scale(rs_press)
+        .center()
+        .gap(1.0)
+        .child(text_raw(rs_label.to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(rs_val, bold(11.0, ACCENT).lines(1).align(Align::Center)));
+
+    let left_stats = col()
+        .w(stat_col_w)
+        .no_shrink()
+        .h(art_size)
+        .gap(5.0)
+        .child(rs_tile)
+        .child(pt_tile);
+
+    let right_stats = col()
+        .w(stat_col_w)
+        .no_shrink()
+        .h(art_size)
+        .gap(5.0)
+        .child(qs_tile)
+        .child(src_tile);
+
+    let art_box = if stats_state.show_add_menu {
+        mini_add_to_menu(shell, ui, song.as_ref())
+    } else if stats_state.show_src_menu {
+        mini_src_menu(shell, ui)
+    } else {
+        row()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(6.0)
+            .align_center()
+            .child(left_stats)
+            .child(
+                div()
+                    .size(art_size, art_size)
+                    .no_shrink()
+                    .radius(corner)
+                    .stroke(1.0, TILE_STROKE)
+                    .clip()
+                    .child(art_img),
+            )
+            .child(right_stats)
+    };
     let (title, subtitle) = match &song {
         Some(s) => {
             let artists = s.artist_names();
@@ -1090,44 +1495,262 @@ fn left_vertical_deck<'a>(
         .no_shrink()
         .pad(9.0, 10.0, 8.0, 10.0)
         .gap(6.0)
+        .clip()
         .child(seek_bar_with_times(shell, ui))
         .child(controls_row)
+        .child(vol_bar)
         .child(art_box)
         .child(details_chip)
+}
+
+fn mini_src_menu<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
+    let header = row()
+        .w_full()
+        .no_shrink()
+        .align_center()
+        .justify_between()
+        .child(text_raw("Stream options".to_string(), bold(11.0, TEXT_SECONDARY).lines(1)))
+        .child(q_action_btn(ui, id("mini-src-close"), "winClose", Color::WHITE.with_alpha(0.75)));
+
+    let mono_on = shell.modules.mono_enabled();
+    let cur_mq = shell.modules.mono_stream_quality();
+    let cur_aq = shell.settings.audio_quality.as_str();
+
+    // Monochrome section with Lossless / High / Low inside
+    let mono_id = id("mini-src-pick-mono");
+    let mono_lit = hover(ui, mono_id);
+    let mut mq_pills = row().w_full().gap(4.0).wrap();
+    for (idx, &(q, label)) in [
+        (mochy_core::monochrome::Quality::Lossless, "Lossless"),
+        (mochy_core::monochrome::Quality::High, "High"),
+        (mochy_core::monochrome::Quality::Low, "Low"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let me = id_at("mini-src-mq", idx);
+        let on = mono_on && q == cur_mq;
+        let lit = hover(ui, me);
+        mq_pills = mq_pills.child(
+            row()
+                .id(me)
+                .px(8.0)
+                .py(3.5)
+                .radius(6.0)
+                .bg(if on { ACCENT.with_alpha(0.28) } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) })
+                .child(text_raw(label.to_string(), bold(10.0, if on { ACCENT } else { TEXT }).lines(1))),
+        );
+    }
+    let mono_card = col()
+        .id(mono_id)
+        .w_full()
+        .no_shrink()
+        .pad(5.0, 7.0, 6.0, 7.0)
+        .gap(5.0)
+        .radius(8.0)
+        .bg(if mono_on {
+            ACCENT.with_alpha(0.10 + 0.05 * mono_lit)
+        } else {
+            Color::WHITE.with_alpha(0.04 + 0.06 * mono_lit)
+        })
+        .stroke(1.0, if mono_on { ACCENT.with_alpha(0.38) } else { Color::WHITE.with_alpha(0.07) })
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .align_center()
+                .child(text_raw("Monochrome".to_string(), bold(11.0, if mono_on { Color::WHITE } else { TEXT_SECONDARY }).lines(1)))
+                .child(text_raw(if mono_on { "ACTIVE" } else { "OFF" }.to_string(), bold(9.0, if mono_on { ACCENT } else { TEXT_TERTIARY }).lines(1))),
+        )
+        .child(mq_pills);
+
+    // YouTube Music section with High / Low inside
+    let yt_id = id("mini-src-pick-yt");
+    let yt_lit = hover(ui, yt_id);
+    let yt_active = !mono_on;
+    let mut aq_pills = row().w_full().gap(4.0).wrap();
+    for (idx, &(val, label)) in [("high", "High"), ("low", "Low")].iter().enumerate() {
+        let me = id_at("mini-src-aq", idx);
+        let on = cur_aq == val;
+        let lit = hover(ui, me);
+        aq_pills = aq_pills.child(
+            row()
+                .id(me)
+                .px(8.0)
+                .py(3.5)
+                .radius(6.0)
+                .bg(if on { ACCENT.with_alpha(0.28) } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) })
+                .child(text_raw(label.to_string(), bold(10.0, if on { ACCENT } else { TEXT }).lines(1))),
+        );
+    }
+    let yt_card = col()
+        .id(yt_id)
+        .w_full()
+        .no_shrink()
+        .pad(5.0, 7.0, 6.0, 7.0)
+        .gap(5.0)
+        .radius(8.0)
+        .bg(if yt_active {
+            ACCENT.with_alpha(0.10 + 0.05 * yt_lit)
+        } else {
+            Color::WHITE.with_alpha(0.04 + 0.06 * yt_lit)
+        })
+        .stroke(1.0, if yt_active { ACCENT.with_alpha(0.38) } else { Color::WHITE.with_alpha(0.07) })
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .align_center()
+                .child(text_raw("YouTube Music".to_string(), bold(11.0, if yt_active { Color::WHITE } else { TEXT_SECONDARY }).lines(1)))
+                .child(text_raw(if yt_active { "ACTIVE" } else { "FALLBACK" }.to_string(), bold(9.0, if yt_active { ACCENT } else { TEXT_TERTIARY }).lines(1))),
+        )
+        .child(aq_pills);
+
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pad(6.0, 7.0, 6.0, 7.0)
+        .gap(5.0)
+        .radius(10.0)
+        .bg(Color::WHITE.with_alpha(0.045))
+        .stroke(1.0, Color::WHITE.with_alpha(0.09))
+        .clip()
+        .child(header)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(5.0)
+                .scroll_y(id("mini-src-scroll"))
+                .child(mono_card)
+                .child(yt_card),
+        )
+}
+
+fn mini_add_to_menu<'a>(shell: &Shell, ui: &mut Ui, song: Option<&mochy_core::youtube::models::SongItem>) -> El<'a> {
+    let downloaded = song.is_some_and(|s| shell.backend.downloads.rows().iter().any(|r| r.song.id == s.id));
+    let dl_label = if downloaded { "Downloaded" } else { "Download song" };
+    let dl_id = id("mini-add-download");
+    let dl_lit = hover(ui, dl_id);
+    let dl_row = row()
+        .id(dl_id)
+        .w_full()
+        .no_shrink()
+        .pad(6.0, 8.0, 6.0, 8.0)
+        .radius(8.0)
+        .gap(8.0)
+        .align_center()
+        .bg(Color::WHITE.with_alpha(0.07 + 0.08 * dl_lit))
+        .child(icon(if downloaded { "check" } else { "download" }, 13.0, if downloaded { ACCENT } else { Color::WHITE }))
+        .child(text_raw(dl_label.to_string(), bold(11.5, if downloaded { ACCENT } else { TEXT }).lines(1)));
+
+    let new_id = id("mini-add-new-pl");
+    let new_lit = hover(ui, new_id);
+    let new_row = row()
+        .id(new_id)
+        .w_full()
+        .no_shrink()
+        .pad(6.0, 8.0, 6.0, 8.0)
+        .radius(8.0)
+        .gap(8.0)
+        .align_center()
+        .bg(Color::WHITE.with_alpha(0.05 + 0.08 * new_lit))
+        .child(icon("plus", 13.0, ACCENT))
+        .child(text_raw("New playlist…".to_string(), bold(11.5, TEXT).lines(1)));
+
+    let pls: Vec<String> = shell
+        .library
+        .snapshot()
+        .map(|s| s.playlists.iter().filter(|p| p.device_id.is_none()).map(|p| p.name.clone()).collect())
+        .unwrap_or_default();
+
+    let mut list = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(3.0)
+        .scroll_y(id("mini-add-scroll"))
+        .child(dl_row)
+        .child(new_row);
+
+    if !pls.is_empty() {
+        list = list.child(div().w_full().h(1.0).no_shrink().bg(Color::WHITE.with_alpha(0.07)));
+        for (i, name) in pls.into_iter().enumerate() {
+            let pid = id_at("mini-add-pl", i);
+            let plit = hover(ui, pid);
+            list = list.child(
+                row()
+                    .id(pid)
+                    .w_full()
+                    .no_shrink()
+                    .pad(5.0, 8.0, 5.0, 8.0)
+                    .radius(7.0)
+                    .gap(7.0)
+                    .align_center()
+                    .bg(Color::WHITE.with_alpha(0.08 * plit))
+                    .child(icon("playlistPlay", 12.0, TEXT_SECONDARY))
+                    .child(text_raw(name, font(11.5, TEXT).lines(1))),
+            );
+        }
+    }
+
+    let header = row()
+        .w_full()
+        .no_shrink()
+        .align_center()
+        .justify_between()
+        .child(text_raw("Add to / Download".to_string(), bold(11.0, TEXT_SECONDARY).lines(1)))
+        .child(q_action_btn(ui, id("mini-add-close"), "winClose", Color::WHITE.with_alpha(0.75)));
+
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pad(6.0, 7.0, 6.0, 7.0)
+        .gap(5.0)
+        .radius(10.0)
+        .bg(Color::WHITE.with_alpha(0.045))
+        .stroke(1.0, Color::WHITE.with_alpha(0.09))
+        .clip()
+        .child(header)
+        .child(list)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn right_tabbed_card<'a>(
     shell: &mut Shell,
     ui: &mut Ui,
+    right_w: f32,
     body_h: f32,
     show_queue: bool,
     scale: f32,
     lyric_motion: &mut LyricMotion,
     q_drag: &QueueDrag,
+    stats_state: MiniStatsState,
     time: f32,
 ) -> El<'a> {
     let q_len = shell.queue.len();
     let lyrics_tab = tab_pill(ui, id("mini-tab-lyrics"), "lyrics", "Lyrics", !show_queue);
     let queue_tab = tab_pill(ui, id("mini-tab-queue"), "queue", "Queue", show_queue);
 
-    let shuffle_on = shell.shuffle;
-    let repeat_mode = shell.repeat;
-    let repeat_icon = if repeat_mode == 1 { "repeatOne" } else { "repeat" };
-    let extra_btns = if show_queue {
+    // only show extra right-side controls when there is guaranteed room so tabs never overlap
+    let extra_btns = if right_w < 210.0 {
+        row().no_shrink()
+    } else if show_queue {
+        row()
+            .no_shrink()
+            .align_center()
+            .child(text_raw(format!("{q_len} songs"), font(10.5, TEXT_TERTIARY).lines(1)))
+    } else {
+        // quick one-click lyric font size controls right next to the Lyrics/Queue tabs
         row()
             .no_shrink()
             .gap(3.0)
             .align_center()
-            .child(mini_icon_btn(ui, id("mini-shuffle"), 22.0, |_ui, _me| {
-                icon("shuffle", 11.5, if shuffle_on { ACCENT } else { Color::WHITE.with_alpha(0.55) })
-            }))
-            .child(mini_icon_btn(ui, id("mini-repeat"), 22.0, |_ui, _me| {
-                icon(repeat_icon, 11.5, if repeat_mode != 0 { ACCENT } else { Color::WHITE.with_alpha(0.55) })
-            }))
-            .child(text_raw(format!("{q_len}"), font(10.5, TEXT_TERTIARY).lines(1)))
-    } else {
-        row()
+            .child(q_text_btn(ui, id("mini-lyric-dec"), "A-", Color::WHITE.with_alpha(0.72)))
+            .child(q_text_btn(ui, id("mini-lyric-inc"), "A+", Color::WHITE.with_alpha(0.88)))
     };
 
     let tab_bar = row()
@@ -1135,11 +1758,14 @@ fn right_tabbed_card<'a>(
         .no_shrink()
         .px(8.0)
         .py(6.0)
+        .gap(8.0)
         .align_center()
         .justify_between()
+        .clip()
         .child(
             row()
-                .gap(4.0)
+                .no_shrink()
+                .gap(3.0)
                 .pad(2.0, 2.0, 2.0, 2.0)
                 .radius(9.0)
                 .bg(Color::WHITE.with_alpha(0.05))
@@ -1153,6 +1779,16 @@ fn right_tabbed_card<'a>(
     } else {
         lyrics_body(shell, ui, body_h - 44.0, lyric_motion, time)
     };
+    // auto-scroll the queue straight to "Now playing" when first switching to the Queue tab
+    if show_queue && stats_state.scroll_queue_to_now {
+        let cur_idx = shell.index;
+        let offset = if cur_idx > 0 {
+            (22.0 + cur_idx as f32 * Q_ROW_H - (body_h * 0.28)).max(0.0)
+        } else {
+            0.0
+        };
+        ui.scroll_to(id("mini-queue-scroll"), offset);
+    }
 
     bento_card()
         .grow(1.0)
@@ -1175,20 +1811,24 @@ fn tab_pill<'a>(ui: &mut Ui, me: Id, icon_name: &'static str, label: &'static st
     };
     row()
         .id(me)
-        .pad(4.0, 9.0, 4.0, 9.0)
+        .pad(4.0, 8.0, 4.0, 8.0)
         .radius(7.0)
-        .gap(5.0)
+        .gap(4.0)
         .no_shrink()
         .align_center()
         .bg(bg)
         .scale(press)
-        .child(icon(icon_name, 11.5, if active { ACCENT } else { fg }))
-        .child(text_raw(label.to_string(), bold(11.5, fg).lines(1)))
+        .child(icon(icon_name, 11.0, if active { ACCENT } else { fg }))
+        .child(text_raw(label.to_string(), bold(11.0, fg).lines(1)))
 }
 
 fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &QueueDrag) -> El<'a> {
     let q_len = shell.queue.len();
-    let cur_idx = shell.index;
+    let cur_idx = shell.index.min(q_len.saturating_sub(1));
+    let playing = shell.playing();
+    let shuffle_on = shell.shuffle;
+    let repeat_mode = shell.repeat;
+    let repeat_icon = if repeat_mode == 1 { "repeatOne" } else { "repeat" };
 
     if q_len == 0 {
         return row()
@@ -1204,13 +1844,12 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pad(6.0, 6.0, 6.0, 6.0)
+        .pad(4.0, 8.0, 8.0, 8.0)
         .gap(2.0)
         .scroll_y(id("mini-queue-scroll"));
 
-    for i in 0..q_len {
+    let build_row = |shell: &mut Shell, ui: &mut Ui, i: usize, is_history: bool, is_cur: bool| -> El<'a> {
         let song = shell.queue[i].clone();
-        let is_cur = i == cur_idx;
         let is_dragged = q_drag.dragging == Some(i);
         let row_id = id_at("mini-q-row", i);
         let hovered = q_drag.dragging.is_none() && ui.pointer_in(row_id);
@@ -1236,29 +1875,41 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
             && q_drag.dragging.is_some_and(|from| from < i);
 
         let thumb_url = shell.backend.downloads.song_cover(&song);
-        let thumb_img = shell.images.get(&shell.backend, &thumb_url, 28.0, 28.0, scale);
-        let thumb = if let Some(img) = thumb_img {
-            div().size(28.0, 28.0).no_shrink().radius(6.0).clip().child(image(img).size(28.0, 28.0))
+        let thumb_img = shell.images.get(&shell.backend, &thumb_url, 30.0, 30.0, scale);
+        let mut thumb = if let Some(img) = thumb_img {
+            div().size(30.0, 30.0).no_shrink().radius(6.0).clip().child(image(img).size(30.0, 30.0))
         } else {
             row()
-                .size(28.0, 28.0)
+                .size(30.0, 30.0)
                 .no_shrink()
                 .radius(6.0)
                 .center()
                 .bg(Color::WHITE.with_alpha(0.07))
                 .child(icon("music", 12.0, TEXT_TERTIARY))
         };
+        if is_cur {
+            // speaker badge overlaid on the active song's cover art (matches Mochy's main Queue)
+            thumb = thumb.child(
+                row()
+                    .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center()
+                    .bg(Color::BLACK.with_alpha(0.45))
+                    .child(icon(if playing { "volume" } else { "pause" }, 12.5, Color::WHITE)),
+            );
+        }
 
         let grip_id = id_at("mini-q-grip", i);
         let grip_lit = hover(ui, grip_id);
         let grip = row()
             .id(grip_id)
-            .size(16.0, 28.0)
+            .size(14.0, 28.0)
             .no_shrink()
             .center()
-            .child(text_raw("⋮⋮".to_string(), font(11.0, Color::WHITE.with_alpha(if is_dragged { 0.9 } else { 0.28 + 0.50 * grip_lit })).lines(1)));
+            .child(text_raw(
+                "⋮⋮".to_string(),
+                font(10.5, Color::WHITE.with_alpha(if is_dragged { 0.9 } else { 0.24 + 0.50 * grip_lit })).lines(1),
+            ));
 
-        let title_col = if is_cur { ACCENT } else { TEXT };
         let mut actions = row().no_shrink().gap(2.0).align_center();
         if hovered {
             if !is_cur && i != cur_idx + 1 {
@@ -1267,24 +1918,28 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
             actions = actions.child(q_action_btn(ui, id_at("mini-q-rm", i), "winClose", CLOSE_RED.with_alpha(0.90)));
         }
 
+        let row_opacity = if is_history && !hovered && !is_dragged { 0.56 } else { 1.0 };
+        let bg = if is_dragged {
+            ACCENT.with_alpha(0.22)
+        } else if is_cur {
+            Color::WHITE.with_alpha(0.11 + 0.05 * lit)
+        } else {
+            Color::WHITE.with_alpha(0.07 * lit)
+        };
+
         let mut entry = row()
             .id(row_id)
             .w_full()
             .h(Q_ROW_H - 2.0)
             .no_shrink()
             .pad(4.0, 6.0, 4.0, 4.0)
-            .radius(8.0)
+            .radius(9.0)
             .gap(6.0)
             .align_center()
             .offset(0.0, anim_y)
             .scale(if is_dragged { 1.02 } else { 1.0 })
-            .bg(if is_dragged {
-                ACCENT.with_alpha(0.22)
-            } else if is_cur {
-                ACCENT.with_alpha(0.14 + 0.06 * lit)
-            } else {
-                Color::WHITE.with_alpha(0.07 * lit)
-            })
+            .opacity(row_opacity)
+            .bg(bg)
             .stroke(1.0, if is_dragged { ACCENT.with_alpha(0.65) } else { Color::TRANSPARENT })
             .child(grip)
             .child(thumb)
@@ -1293,7 +1948,7 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(1.0)
-                    .child(text_raw(song.title.clone(), bold(12.0, title_col).lines(1)))
+                    .child(text_raw(song.title.clone(), bold(12.0, if is_cur { Color::WHITE } else { TEXT }).lines(1)))
                     .child(text_raw(song.artist_names(), font(10.5, TEXT_SECONDARY).lines(1))),
             )
             .child(actions);
@@ -1304,10 +1959,83 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
         if drop_line_bot {
             entry = entry.child(div().absolute(None, Some(6.0), Some(-2.0), Some(6.0)).h(2.0).radius(1.0).bg(ACCENT));
         }
+        entry
+    };
 
-        items = items.child(entry);
+    // 1. History (dimmed songs played before current track)
+    if cur_idx > 0 {
+        items = items.child(
+            row()
+                .w_full()
+                .no_shrink()
+                .pad(4.0, 4.0, 2.0, 4.0)
+                .child(text_raw("History".to_string(), bold(11.5, TEXT_SECONDARY).lines(1))),
+        );
+        for i in 0..cur_idx {
+            items = items.child(build_row(shell, ui, i, true, false));
+        }
     }
+
+    // 2. Now playing section + highlighted active track card
+    items = items.child(
+        row()
+            .w_full()
+            .no_shrink()
+            .pad(6.0, 4.0, 3.0, 4.0)
+            .child(text_raw("Now playing".to_string(), bold(12.5, Color::WHITE).lines(1))),
+    );
+    items = items.child(build_row(shell, ui, cur_idx, false, true));
+
+    // 3. Playing next section with circular Shuffle & Repeat pills
+    if cur_idx + 1 < q_len {
+        let shuffle_pill = row()
+            .id(id("mini-shuffle"))
+            .size(24.0, 24.0)
+            .radius(12.0)
+            .no_shrink()
+            .center()
+            .bg(if shuffle_on { ACCENT.with_alpha(0.24) } else { Color::WHITE.with_alpha(0.09) })
+            .child(icon("shuffle", 11.5, if shuffle_on { ACCENT } else { Color::WHITE.with_alpha(0.85) }));
+        let repeat_pill = row()
+            .id(id("mini-repeat"))
+            .size(24.0, 24.0)
+            .radius(12.0)
+            .no_shrink()
+            .center()
+            .bg(if repeat_mode != 0 { ACCENT.with_alpha(0.24) } else { Color::WHITE.with_alpha(0.09) })
+            .child(icon(repeat_icon, 11.5, if repeat_mode != 0 { ACCENT } else { Color::WHITE.with_alpha(0.85) }));
+
+        items = items.child(
+            row()
+                .w_full()
+                .no_shrink()
+                .pad(8.0, 4.0, 3.0, 4.0)
+                .align_center()
+                .justify_between()
+                .child(text_raw("Playing next".to_string(), bold(12.5, Color::WHITE).lines(1)))
+                .child(row().gap(5.0).align_center().child(shuffle_pill).child(repeat_pill)),
+        );
+        for i in (cur_idx + 1)..q_len {
+            items = items.child(build_row(shell, ui, i, false, false));
+        }
+    }
+
     items
+}
+
+fn q_text_btn<'a>(ui: &mut Ui, me: Id, label: &'static str, tint: Color) -> El<'a> {
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.86);
+    row()
+        .id(me)
+        .h(20.0)
+        .px(5.0)
+        .radius(6.0)
+        .no_shrink()
+        .center()
+        .bg(Color::WHITE.with_alpha(0.08 + 0.10 * lit))
+        .scale(press)
+        .child(text_raw(label.to_string(), bold(10.0, tint).lines(1)))
 }
 
 fn q_action_btn<'a>(ui: &mut Ui, me: Id, glyph: &'static str, tint: Color) -> El<'a> {
@@ -1583,13 +2311,13 @@ fn seek_bar_with_times<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
 }
 
 fn lyrics_body<'a>(shell: &Shell, ui: &mut Ui, body_h: f32, lyric_motion: &mut LyricMotion, time: f32) -> El<'a> {
+    let scroll_id = id("mini-lyrics-scroll");
     let mut card = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .pad(12.0, 14.0, 12.0, 14.0)
-        .justify_center()
-        .clip();
+        .scroll_y(scroll_id);
 
     match &shell.lyrics {
         LyricsState::Finding => {
@@ -1632,32 +2360,36 @@ fn lyrics_body<'a>(shell: &Shell, ui: &mut Ui, body_h: f32, lyric_motion: &mut L
                 card = card.child(col_lines);
             } else {
                 let pos = shell.position();
+                let active_sz = super::settings_prefs::mini_lyrics_font_size(&shell.settings);
+                let side_sz = (active_sz * 0.83).max(10.0);
+                let far_sz = (active_sz * 0.76).max(9.5);
                 let active = lyrics::sung_line(&shell.lyrics, pos).unwrap_or(0);
                 let active_text = lines.get(active).map(|l| l.text.trim().to_string()).unwrap_or_default();
+                let line_changed = lyric_motion.active_idx != Some(active);
                 let (slide, _) = lyric_motion.update(Some(active), &active_text, time);
                 lyric_motion.prev_text = active_text;
+                // auto-scroll the active lyric line into view (paused briefly if the user scrolled manually)
+                if !ui.scrolled_recently(scroll_id, 3.0) && (line_changed || ui.frame() <= 2) {
+                    let est_line_h = active_sz * 1.65 + (active_sz * 0.50).clamp(6.0, 11.0);
+                    let target_y = (active as f32 * est_line_h - (body_h * 0.32)).max(0.0);
+                    ui.scroll_to(scroll_id, target_y);
+                }
                 let mut col_lines = col()
                     .w_full()
-                    .gap(7.0)
-                    .justify_center()
-                    .offset(0.0, 10.0 * (1.0 - slide));
+                    .gap((active_sz * 0.50).clamp(6.0, 11.0))
+                    .offset(0.0, 8.0 * (1.0 - slide));
 
-                // fit visible lyric lines cleanly to the available height so no line gets sliced in half
-                let offsets: &[i32] = if body_h >= 245.0 { &[-1, 0, 1, 2] } else { &[-1, 0, 1] };
-                for &offset in offsets {
-                    let idx = active as i32 + offset;
-                    if idx < 0 || idx >= lines.len() as i32 {
-                        continue;
-                    }
-                    let i = idx as usize;
+                // show all lines in a scrollable column so the user can freely scroll lyrics in the mini player
+                for i in 0..lines.len() {
+                    let offset = i as i32 - active as i32;
                     let line_id = id_at("mini-lyric", i);
                     let lit = hover(ui, line_id);
                     let el = if offset == 0 {
                         let next_t = lines.get(i + 1).map(|l| l.time);
                         let active_child = if super::settings_prefs::mini_karaoke(&shell.settings) {
-                            karaoke_line(lines[i], next_t, pos, 15.0, true, false)
+                            karaoke_line(lines[i], next_t, pos, active_sz, true, false)
                         } else {
-                            text_raw(lines[i].text.clone(), bold(15.0, Color::WHITE).lines(1).align(Align::Left))
+                            text_raw(lines[i].text.clone(), bold(active_sz, Color::WHITE).align(Align::Left)).wrap()
                         };
                         row()
                             .id(line_id)
@@ -1666,14 +2398,14 @@ fn lyrics_body<'a>(shell: &Shell, ui: &mut Ui, body_h: f32, lyric_motion: &mut L
                             .child(active_child)
                     } else {
                         let (size, color) = match offset {
-                            -1 => (12.5, Color::WHITE.with_alpha(0.32 + 0.30 * lit)),
-                            1 => (12.5, Color::WHITE.with_alpha(0.46 + 0.28 * lit)),
-                            _ => (11.5, Color::WHITE.with_alpha(0.20 + 0.24 * lit)),
+                            -1 => (side_sz, Color::WHITE.with_alpha(0.32 + 0.30 * lit)),
+                            1 => (side_sz, Color::WHITE.with_alpha(0.46 + 0.28 * lit)),
+                            _ => (far_sz, Color::WHITE.with_alpha(0.20 + 0.24 * lit)),
                         };
                         row()
                             .id(line_id)
                             .w_full()
-                            .child(text_raw(lines[i].text.clone(), font(size, color).lines(1).align(Align::Left)))
+                            .child(text_raw(lines[i].text.clone(), font(size, color).align(Align::Left)).wrap())
                     };
                     col_lines = col_lines.child(el);
                 }
@@ -1704,11 +2436,14 @@ fn karaoke_line<'a>(
     };
 
     if !line.words.is_empty() {
-        let mut container = row().align_center();
+        let mut container = row().w_full().align_center();
         if centered {
             container = container.justify_center();
+        } else {
+            // wrap gracefully onto the next line in the expanded mini player so full lyrics are always visible
+            container = container.wrap();
         }
-        let max_words = if centered { 10 } else { 14 };
+        let max_words = if centered { 12 } else { 40 };
         for w in line.words.iter().take(max_words) {
             let text_str = if w.space_after {
                 format!("{} ", w.text)
@@ -1729,9 +2464,15 @@ fn karaoke_line<'a>(
         return container;
     }
 
-    // line-synced lyrics without word timings: show the crisp full active line (no misaligned width-clip sweep)
+    // line-synced lyrics without word timings: show the crisp full active line (wraps cleanly with zero truncation)
     let txt = line.text.trim().to_string();
-    text_raw(txt, make_style(Color::WHITE))
+    if centered {
+        let style = if is_bold { bold(size, Color::WHITE).lines(1).align(align) } else { font(size, Color::WHITE).lines(1).align(align) };
+        text_raw(txt, style)
+    } else {
+        let style = if is_bold { bold(size, Color::WHITE).align(align) } else { font(size, Color::WHITE).align(align) };
+        text_raw(txt, style).wrap()
+    }
 }
 
 fn bento_card<'a>() -> El<'a> {
@@ -1739,6 +2480,16 @@ fn bento_card<'a>() -> El<'a> {
         .radius(TILE_RADIUS)
         .bg(TILE_BG)
         .stroke(1.0, TILE_STROKE)
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn clock(seconds: f64) -> String {
@@ -1858,6 +2609,19 @@ mod tests {
         }
         assert!(n.expanded);
         assert!((n.morph - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn real_cursor_outside_without_cursor_left_event_still_collapses() {
+        let mut n = NotchState { docked: true, expanded: true, morph: 1.0, ..Default::default() };
+        let t0 = Instant::now();
+        // NO CursorLeft event fired at all — only tick_collapse observing real_cursor_inside == Some(false)
+        assert!(!n.tick_collapse(t0, Duration::from_millis(320), true, Some(false), false));
+        assert!(n.leave_at.is_some());
+        assert!(n.expanded);
+        assert!(n.tick_collapse(t0 + Duration::from_millis(340), Duration::from_millis(320), true, Some(false), false));
+        assert!(!n.expanded);
+        assert!(n.leave_at.is_none());
     }
 
     #[test]

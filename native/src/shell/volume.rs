@@ -135,6 +135,15 @@ impl Shell {
             self.settle_volume(now);
         }
     }
+
+    pub(crate) fn set_volume_direct(&mut self, level: f32, now: f32) {
+        let next = level.clamp(0.0, 1.0);
+        if next > 0.001 {
+            self.volume.prev_volume = next;
+        }
+        self.move_volume(next, now);
+        self.settle_volume(now);
+    }
 }
 
 // the speaker or the open pill, plus the level as a percentage beside it while it's open

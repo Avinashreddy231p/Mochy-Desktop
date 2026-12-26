@@ -574,6 +574,13 @@ impl Shell {
     }
 
     // a click on a queue row plays that song, here or on the steered phone
+    pub(crate) fn reload_current_stream(&mut self) {
+        if let Some(song) = self.current.clone() {
+            self.play.want_now = Some(song.id.clone());
+            self.backend.stream(&song, high_quality_stream(&self.settings), false);
+        }
+    }
+
     pub(crate) fn play_queued(&mut self, row: usize) {
         match self.steer.as_ref() {
             Some(steer) => {

@@ -119,6 +119,18 @@ pub struct StoredSession {
     pub expires_at: i64,
 }
 
+pub const DEFAULT_STREAM_ATTEMPTS: usize = 4;
+pub const DEFAULT_DOWNLOAD_ATTEMPTS: usize = 8;
+pub const ATTEMPT_PRESETS: &[usize] = &[1, 2, 3, 4, 6, 8, 12];
+
+fn default_stream_attempts() -> usize {
+    DEFAULT_STREAM_ATTEMPTS
+}
+
+fn default_download_attempts() -> usize {
+    DEFAULT_DOWNLOAD_ATTEMPTS
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PersistedState {
     #[serde(default = "default_enabled")]
@@ -127,6 +139,10 @@ struct PersistedState {
     stream_quality: Quality,
     #[serde(default)]
     download_quality: Quality,
+    #[serde(default = "default_stream_attempts")]
+    stream_attempts: usize,
+    #[serde(default = "default_download_attempts")]
+    download_attempts: usize,
     #[serde(default)]
     servers: Vec<Server>,
     #[serde(default)]
@@ -143,6 +159,8 @@ impl Default for PersistedState {
             enabled: true,
             stream_quality: Quality::Lossless,
             download_quality: Quality::Lossless,
+            stream_attempts: DEFAULT_STREAM_ATTEMPTS,
+            download_attempts: DEFAULT_DOWNLOAD_ATTEMPTS,
             servers: Vec::new(),
             session: None,
         }
@@ -264,6 +282,8 @@ pub struct StatusSnapshot {
     pub enabled: bool,
     pub stream_quality: Quality,
     pub download_quality: Quality,
+    pub stream_attempts: usize,
+    pub download_attempts: usize,
     pub servers: Vec<ServerStatus>,
     pub has_live_session: bool,
 }
@@ -350,6 +370,38 @@ impl MonochromeClient {
         self.save(&snapshot)
     }
 
+    pub fn stream_attempts(&self) -> usize {
+        self.state
+            .read()
+            .map(|s| s.persisted.stream_attempts.clamp(1, 20))
+            .unwrap_or(DEFAULT_STREAM_ATTEMPTS)
+    }
+
+    pub fn set_stream_attempts(&self, attempts: usize) -> Result<(), String> {
+        let snapshot = {
+            let mut s = self.state.write().map_err(|_| "State unavailable".to_string())?;
+            s.persisted.stream_attempts = attempts.clamp(1, 20);
+            s.persisted.clone()
+        };
+        self.save(&snapshot)
+    }
+
+    pub fn download_attempts(&self) -> usize {
+        self.state
+            .read()
+            .map(|s| s.persisted.download_attempts.clamp(1, 20))
+            .unwrap_or(DEFAULT_DOWNLOAD_ATTEMPTS)
+    }
+
+    pub fn set_download_attempts(&self, attempts: usize) -> Result<(), String> {
+        let snapshot = {
+            let mut s = self.state.write().map_err(|_| "State unavailable".to_string())?;
+            s.persisted.download_attempts = attempts.clamp(1, 20);
+            s.persisted.clone()
+        };
+        self.save(&snapshot)
+    }
+
     pub fn status(&self) -> StatusSnapshot {
         let now = now_seconds();
         let Ok(s) = self.state.read() else {
@@ -357,6 +409,8 @@ impl MonochromeClient {
                 enabled: true,
                 stream_quality: Quality::Lossless,
                 download_quality: Quality::Lossless,
+                stream_attempts: DEFAULT_STREAM_ATTEMPTS,
+                download_attempts: DEFAULT_DOWNLOAD_ATTEMPTS,
                 servers: vec![],
                 has_live_session: false,
             };
@@ -382,6 +436,8 @@ impl MonochromeClient {
             enabled: s.persisted.enabled,
             stream_quality: s.persisted.stream_quality,
             download_quality: s.persisted.download_quality,
+            stream_attempts: s.persisted.stream_attempts.clamp(1, 20),
+            download_attempts: s.persisted.download_attempts.clamp(1, 20),
             servers,
             has_live_session,
         }
