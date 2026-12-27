@@ -106,9 +106,7 @@ pub struct PlaylistUiState {
     pub analytics: Option<Box<PlaylistAnalytics>>,
     pub analytics_loading: bool,
     pub attribution: AttributionMode,
-    pub export_open: bool,
     pub undo: Option<UndoEntry>,
-    pub visit_recorded_for: String,
     pub selecting: bool,
     pub selected: HashSet<String>,
     pub add_picker_open: bool,
@@ -146,7 +144,6 @@ impl PlaylistUiState {
             self.full_stats = false;
             self.analytics = None;
             self.analytics_loading = false;
-            self.export_open = false;
             self.selecting = false;
             self.selected.clear();
             self.add_picker_open = false;
@@ -163,6 +160,17 @@ impl PlaylistUiState {
         match self.view_mode {
             ViewMode::Compact => STRIDE_COMPACT,
             _ => STRIDE,
+        }
+    }
+
+    pub fn active_list_id(&self) -> Id {
+        match (self.view_mode, self.horizontal_grid) {
+            (ViewMode::Comfort, _) => id("pl-rows"),
+            (ViewMode::Compact, _) => id("pl-rows-compact"),
+            (ViewMode::Masonry, false) => id("pl-rows-masonry"),
+            (ViewMode::Masonry, true) => id("pl-rows-masonry-h"),
+            (ViewMode::Pinterest, false) => id("pl-rows-pinterest"),
+            (ViewMode::Pinterest, true) => id("pl-rows-pinterest-h"),
         }
     }
 }
@@ -183,7 +191,9 @@ pub enum Action {
     Play(Vec<SongItem>, usize),
     Shuffle(Vec<SongItem>),
     Edit(String),
+    OpenProfile,
     Download,
+    OpenDownloads,
     AddToLocal,
     PlaylistMenu(Id, bool),
     ToggleLike(SongItem),
@@ -197,8 +207,6 @@ pub enum Action {
     UndoRemove(String, String, Vec<SongItem>),
     AddSongsToPlaylist(Vec<SongItem>, String, String),
     NewPlaylistWithSongs(Vec<SongItem>),
-    Export(String, Vec<SongItem>, &'static str),
-    RecordVisit(String),
 }
 
 // lightweight summary stats computed on the fly for the compact hero + stats card
@@ -235,18 +243,92 @@ impl PlaylistStats {
     }
 }
 
-pub fn backdrop(scene: &mut Scene, covers: &mut Covers<'_>, cover: Option<&str>, area: Rect, theme: Color) {
+// single-timeline derived motion channels for the 3-layer Apple/M3 playlist transition
+#[derive(Clone, Copy, Debug)]
+pub struct PlaylistMotion {
+    // Layer 1: atmosphere & artwork anchor
+    pub ambient_opacity: f32,
+    pub artwork_progress: f32,
+    pub artwork_scale: f32,
+    // Layer 2: interface emergence
+    pub hero_progress: f32,
+    pub stats_progress: f32,
+    pub toolbar_progress: f32,
+    pub sorting_progress: f32,
+    // Layer 3: content settling
+    pub title_progress: f32,
+    pub metadata_progress: f32,
+    pub controls_progress: f32,
+    pub tracks_progress: f32,
+}
+
+impl PlaylistMotion {
+    pub fn from_progress(t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        if t >= 0.999 {
+            return Self {
+                ambient_opacity: 1.0,
+                artwork_progress: 1.0,
+                artwork_scale: 1.0,
+                hero_progress: 1.0,
+                stats_progress: 1.0,
+                toolbar_progress: 1.0,
+                sorting_progress: 1.0,
+                title_progress: 1.0,
+                metadata_progress: 1.0,
+                controls_progress: 1.0,
+                tracks_progress: 1.0,
+            };
+        }
+        let seg = |a: f32, b: f32| ((t - a) / (b - a).max(0.001)).clamp(0.0, 1.0);
+        let ease_out = |x: f32| 1.0 - (1.0 - x).powi(3);
+        let ease_in_out = |x: f32| if x < 0.5 { 4.0 * x * x * x } else { 1.0 - (-2.0 * x + 2.0).powi(3) * 0.5 };
+        // subtle expressive spring (gentle ~2.5% settle, never cartoonish)
+        let spring = |x: f32| {
+            if x <= 0.0 { return 0.0; }
+            if x >= 1.0 { return 1.0; }
+            let c1 = 0.85;
+            let c3 = c1 + 1.0;
+            1.0 + c3 * (x - 1.0).powi(3) + c1 * (x - 1.0).powi(2)
+        };
+
+        let artwork_raw = seg(0.06, 0.68);
+        let artwork_progress = ease_out(artwork_raw);
+        let artwork_scale = 0.92 + 0.08 * spring(artwork_raw);
+
+        Self {
+            ambient_opacity: ease_in_out(seg(0.05, 0.88)),
+            artwork_progress,
+            artwork_scale,
+            hero_progress: ease_out(seg(0.08, 0.58)),
+            stats_progress: ease_out(seg(0.26, 0.78)),
+            toolbar_progress: ease_out(seg(0.22, 0.66)),
+            sorting_progress: ease_out(seg(0.30, 0.74)),
+            title_progress: ease_out(seg(0.18, 0.62)),
+            metadata_progress: ease_out(seg(0.24, 0.68)),
+            controls_progress: spring(seg(0.28, 0.76)),
+            tracks_progress: ease_out(seg(0.32, 0.92)),
+        }
+    }
+}
+
+pub fn backdrop(scene: &mut Scene, covers: &mut Covers<'_>, cover: Option<&str>, area: Rect, theme: Color, motion: PlaylistMotion) {
     if let Some(u) = cover {
         let _ = covers.get(u, THEME_SAMPLE, THEME_SAMPLE);
     }
-    let wash = Rect::new(area.x, area.y, area.w, area.h.min(360.0));
+    let a = motion.ambient_opacity;
+    if a <= 0.001 {
+        return;
+    }
+    // smooth full-width atmospheric backdrop (zero vertical edge seam!)
+    let wash = Rect::new(area.x, area.y, area.w, area.h.min(460.0));
     scene.fill(
         wash,
         0.0,
         Fill::Linear {
             from: (wash.x, wash.y),
             to: (wash.x, wash.bottom()),
-            start: theme.with_alpha(0.28),
+            start: theme.with_alpha(0.32 * a),
             end: Color::TRANSPARENT,
         },
     );
@@ -266,9 +348,11 @@ pub fn view<'a>(
     snap: Option<&LibrarySnapshot>,
     liked_ids: &HashSet<String>,
     downloaded_ids: &HashSet<String>,
+    active_download_ids: &HashSet<String>,
     playing: Option<&str>,
     sounding: bool,
     drag: &Reorder,
+    motion: PlaylistMotion,
 ) -> (El<'a>, Action) {
     let pid_str: &'a str = match &opened.id {
         CollectionId::Playlist(id) => id.as_str(),
@@ -277,9 +361,11 @@ pub fn view<'a>(
     let pid = pid_str.to_string();
     state.reset_for(pid_str);
 
-    // clear expired 7-second undo banner automatically
+    // clear expired 7-second undo banner automatically, and keep animating while visible
     if state.undo.as_ref().is_some_and(|u| std::time::Instant::now() >= u.expires_at) {
         state.undo = None;
+    } else if state.undo.is_some() {
+        ui.keep_moving();
     }
 
     let collection = loaded.and_then(|r| r.as_ref().ok());
@@ -289,8 +375,9 @@ pub fn view<'a>(
     let activity = snap.and_then(|s| s.playlist_activity.get(pid_str));
     let title = collection.map_or(opened.title.as_str(), |c| c.title.as_str());
 
-    // dedicated full stats screen powered by the core PlaylistAnalytics engine
-    if state.full_stats {
+    // smooth reversible morph timeline for the Full Playlist Stats transition (liquid-glass expand + progressive chart fills!)
+    let stats_morph = ui.flag(id("pl-full-stats-morph"), state.full_stats, if state.full_stats { 0.52 } else { 0.34 });
+    if state.full_stats || stats_morph > 0.005 {
         let mut action = Action::None;
         let back_to_pl = id("pl-stats-back");
         if ui.clicked(back_to_pl) {
@@ -306,7 +393,7 @@ pub fn view<'a>(
             state.attribution = AttributionMode::Full;
         }
         let total_ranked = snap.map_or(0, |s| s.playlist_stats.values().filter(|st| st.rank > 0).count());
-        if state.analytics.is_none() && !state.analytics_loading && !all_songs.is_empty() {
+        if state.full_stats && state.analytics.is_none() && !state.analytics_loading && !all_songs.is_empty() {
             action = Action::RequestAnalytics(Box::new(AnalyticsRequest {
                 id: pid.clone(),
                 songs: all_songs.to_vec(),
@@ -325,6 +412,7 @@ pub fn view<'a>(
             activity,
             state.analytics_loading,
             state.attribution,
+            stats_morph,
             back_to_pl,
             &mut action,
         );
@@ -364,10 +452,6 @@ pub fn view<'a>(
     let search_open_id = id("pl-search-open");
     let search_clear_id = id("pl-search-clear");
     let filter_btn_id = id("pl-filter-btn");
-    let export_btn_id = id("pl-export-btn");
-    let export_m3u_id = id("pl-export-m3u");
-    let export_pls_id = id("pl-export-pls");
-    let export_csv_id = id("pl-export-csv");
     let undo_btn_id = id("pl-undo-btn");
     let undo_close_id = id("pl-undo-close");
     let view_comfort_id = id("pl-view-comfort");
@@ -385,21 +469,6 @@ pub fn view<'a>(
     }
     if ui.clicked(filter_btn_id) {
         state.filter_open = !state.filter_open;
-    }
-    if ui.clicked(export_btn_id) {
-        state.export_open = !state.export_open;
-    }
-    if !all_songs.is_empty() && state.export_open {
-        if ui.clicked(export_m3u_id) {
-            state.export_open = false;
-            action = Action::Export(title.to_string(), all_songs.to_vec(), "m3u");
-        } else if ui.clicked(export_pls_id) {
-            state.export_open = false;
-            action = Action::Export(title.to_string(), all_songs.to_vec(), "pls");
-        } else if ui.clicked(export_csv_id) {
-            state.export_open = false;
-            action = Action::Export(title.to_string(), all_songs.to_vec(), "csv");
-        }
     }
     if ui.clicked(undo_close_id) {
         state.undo = None;
@@ -547,9 +616,9 @@ pub fn view<'a>(
             } else if editable && ui.clicked(batch_remove_id) {
                 let count = selected_songs.len();
                 let label = if count == 1 {
-                    format!("Removed \u{201c}{}\u{201d}", selected_songs[0].title)
+                    format!("Taken out of the {title} playlist: \u{201c}{}\u{201d}", selected_songs[0].title)
                 } else {
-                    format!("Removed {count} tracks")
+                    format!("Taken out of the {title} playlist: {count} tracks")
                 };
                 state.push_undo(label, pid.clone(), title.to_string(), selected_songs.clone());
                 action = Action::RemoveSongs(pid.clone(), title.to_string(), selected_songs.clone());
@@ -604,11 +673,24 @@ pub fn view<'a>(
     }
     let can_add_local = !editable && pid != LOCAL_LIKED_ID && collection.is_some_and(|c| !c.songs.is_empty());
     let can_download = collection.is_some_and(|c| !c.songs.is_empty() || c.continuation.is_some());
+    let dl_done_count = all_songs.iter().filter(|s| downloaded_ids.contains(&s.id)).count();
+    let dl_active_count = all_songs.iter().filter(|s| active_download_ids.contains(&s.id)).count();
+    let dl_is_active = dl_active_count > 0;
+    let dl_all_done = !all_songs.is_empty() && dl_done_count >= all_songs.len();
+    let dl_pct = if all_songs.is_empty() {
+        0.0
+    } else {
+        (dl_done_count as f32 / all_songs.len() as f32).clamp(0.0, 1.0)
+    };
     if can_add_local && ui.clicked(local_id) {
         action = Action::AddToLocal;
     }
     if can_download && ui.clicked(download_id) {
-        action = Action::Download;
+        action = if dl_is_active || dl_all_done {
+            Action::OpenDownloads
+        } else {
+            Action::Download
+        };
     }
     if ui.clicked(more_id) {
         action = Action::PlaylistMenu(more_id, false);
@@ -678,6 +760,8 @@ pub fn view<'a>(
     let cover_wrap = div()
         .size(cover_size, cover_size)
         .no_shrink()
+        .scale(motion.artwork_scale)
+        .opacity(motion.artwork_progress.max(0.01))
         .child(cover_art)
         .child_if(editable, || {
             div()
@@ -721,14 +805,37 @@ pub fn view<'a>(
         .align_center()
         .justify_center()
         .margin(4.0, 0.0, 0.0, 0.0)
+        .scale(0.90 + 0.10 * motion.controls_progress)
+        .opacity(motion.controls_progress.clamp(0.0, 1.0))
         .child(play_btn)
         .child(circle_btn(ui, shuffle_id, "shuffle", TEXT));
+    if can_download {
+        let dl_lit = hover(ui, download_id);
+        let dl_press = bounce(ui, download_id, 1.0, 0.93);
+        let pct_int = (dl_pct * 100.0).round() as usize;
+        let dl_inner = if dl_is_active {
+            text(format!("{pct_int}%"), bold(9.5, ACCENT).lines(1))
+        } else if dl_all_done {
+            icon("check", 15.0, ACCENT)
+        } else {
+            icon("download", 15.0, TEXT)
+        };
+        actions_row = actions_row.child(
+            row()
+                .id(download_id)
+                .size(38.0, 38.0)
+                .radius(19.0)
+                .center()
+                .bg(if dl_is_active || dl_all_done { ACCENT.with_alpha(0.14 + 0.08 * dl_lit) } else { SURFACE_HOVER.with_alpha(0.75 + 0.25 * dl_lit) })
+                .stroke(1.0, if dl_is_active || dl_all_done { ACCENT.with_alpha(0.35) } else { BORDER_SUBTLE })
+                .scale(dl_press)
+                .child(dl_inner),
+        );
+    }
     if editable {
         actions_row = actions_row.child(circle_btn(ui, edit_id, "edit", TEXT));
     } else if can_add_local {
         actions_row = actions_row.child(circle_btn(ui, local_id, "plus", TEXT));
-    } else if can_download {
-        actions_row = actions_row.child(circle_btn(ui, download_id, "download", TEXT));
     }
     actions_row = actions_row.child(circle_btn(ui, more_id, "more", TEXT));
 
@@ -746,11 +853,17 @@ pub fn view<'a>(
         .child(icon("arrowLeft", 12.0, TEXT))
         .child(text("Back", bold(12.0, TEXT)));
 
+    let creator_id = id("pl-creator");
+    let can_open_profile = editable || is_liked;
+    if can_open_profile && ui.clicked(creator_id) {
+        action = Action::OpenProfile;
+    }
+    let creator_lit = if can_open_profile { hover(ui, creator_id) } else { 0.0 };
     let hero_base = col()
         .w_full()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.86))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, Color::WHITE.with_alpha(0.08 + 0.14 * (1.0 - motion.hero_progress)))
         .pad(CARD_PAD, CARD_PAD, CARD_PAD, CARD_PAD)
         .align_center();
     let hero_card = if split {
@@ -758,6 +871,8 @@ pub fn view<'a>(
     } else {
         hero_base.no_shrink().gap(12.0)
     }
+    .offset(-12.0 * (1.0 - motion.hero_progress), 0.0)
+    .opacity(motion.hero_progress.clamp(0.0, 1.0))
     .child(
             row()
                 .w_full()
@@ -789,24 +904,44 @@ pub fn view<'a>(
                 .gap(7.0)
                 .align_center()
                 .child(cover_wrap)
-                .child(text_raw(title, bold(22.0, TEXT).line_height(1.12).lines(2)).align_center().margin(4.0, 0.0, 0.0, 0.0))
-                .child_if(!description.is_empty(), || text_raw(description, font(12.0, TEXT_SECONDARY).lines(2)).align_center())
+                .child(
+                    text_raw(title, bold(22.0, TEXT).line_height(1.12).lines(2))
+                        .align_center()
+                        .margin(4.0, 0.0, 0.0, 0.0)
+                        .offset(0.0, 8.0 * (1.0 - motion.title_progress))
+                        .opacity(motion.title_progress.clamp(0.0, 1.0)),
+                )
+                .child_if(!description.is_empty(), || {
+                    text_raw(description, font(12.0, TEXT_SECONDARY).lines(2))
+                        .align_center()
+                        .offset(0.0, 5.0 * (1.0 - motion.metadata_progress))
+                        .opacity(motion.metadata_progress.clamp(0.0, 1.0))
+                })
                 .child(
                     row()
+                        .id(creator_id)
                         .gap(7.0)
+                        .px(8.0)
+                        .py(3.0)
+                        .radius(14.0)
                         .align_center()
+                        .bg(SURFACE_HOVER.with_alpha(0.70 * creator_lit))
+                        .offset(0.0, 5.0 * (1.0 - motion.metadata_progress))
+                        .opacity(motion.metadata_progress.clamp(0.0, 1.0))
                         .child(row().size(20.0, 20.0).radius(10.0).center().bg(PILL_ACTIVE).child(text(creator_initial, bold(10.5, TEXT))))
                         .child(text(creator_name, font(12.5, TEXT))),
                 )
-                .child(text(meta_line, font(11.5, TEXT_SECONDARY)))
-                .child(text(count_line, font(11.5, TEXT_TERTIARY)))
-                .child_opt(created_line.map(|line| text(line, font(10.5, TEXT_TERTIARY))))
+                .child(text(meta_line, font(11.5, TEXT_SECONDARY)).offset(0.0, 5.0 * (1.0 - motion.metadata_progress)).opacity(motion.metadata_progress.clamp(0.0, 1.0)))
+                .child(text(count_line, font(11.5, TEXT_TERTIARY)).offset(0.0, 5.0 * (1.0 - motion.metadata_progress)).opacity(motion.metadata_progress.clamp(0.0, 1.0)))
+                .child_opt(created_line.map(|line| text(line, font(10.5, TEXT_TERTIARY)).opacity(motion.metadata_progress.clamp(0.0, 1.0))))
                 .child_if(is_mirrored, || text("Synced read-only from your device", font(10.5, TEXT_TERTIARY))),
         )
         .child(actions_row);
 
     // compact metric card anchored flush to the bottom of the left column
-    let compact_stats_card = build_compact_stats_card(ui, &stats, rank_stat, activity);
+    let compact_stats_card = build_compact_stats_card(ui, &stats, rank_stat, activity)
+        .offset(0.0, 12.0 * (1.0 - motion.stats_progress))
+        .opacity(motion.stats_progress.clamp(0.0, 1.0));
 
     // unified STICKY toolbar inside the right Tracks bento card
     let show_search = state.search_open || !state.search.is_empty();
@@ -871,95 +1006,58 @@ pub fn view<'a>(
         .child(text(if state.selecting { "Done" } else { "Select" }, bold(12.0, if state.selecting { ACCENT_INK } else { TEXT })));
 
     let is_filtered = !query.is_empty() || state.filter != 0;
-    let e_lit = hover(ui, export_btn_id);
-    let export_btn = row()
-        .id(export_btn_id)
-        .h(32.0)
-        .px(10.0)
-        .gap(5.0)
-        .no_shrink()
-        .radius(16.0)
-        .align_center()
-        .bg(if state.export_open { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(0.65 + 0.35 * e_lit) })
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("download", 12.0, if state.export_open { ACCENT } else { TEXT_SECONDARY }))
-        .child(text("Export", bold(11.5, if state.export_open { ACCENT } else { TEXT }).lines(1)));
-
-    let export_strip = if state.export_open && !all_songs.is_empty() {
-        let m3u_lit = hover(ui, export_m3u_id);
-        let pls_lit = hover(ui, export_pls_id);
-        let csv_lit = hover(ui, export_csv_id);
-        Some(
-            row()
-                .w_full()
-                .no_shrink()
-                .gap(8.0)
-                .wrap()
-                .align_center()
-                .child(text("Export playlist as:", font(11.0, TEXT_TERTIARY)))
-                .child(
-                    row()
-                        .id(export_m3u_id)
-                        .h(26.0)
-                        .px(12.0)
-                        .no_shrink()
-                        .radius(13.0)
-                        .center()
-                        .bg(ACCENT.with_alpha(0.16 + 0.14 * m3u_lit))
-                        .stroke(1.0, ACCENT.with_alpha(0.4))
-                        .child(text("M3U8 (.m3u8)", bold(11.0, ACCENT))),
-                )
-                .child(
-                    row()
-                        .id(export_pls_id)
-                        .h(26.0)
-                        .px(12.0)
-                        .no_shrink()
-                        .radius(13.0)
-                        .center()
-                        .bg(SURFACE_HOVER.with_alpha(0.7 + 0.3 * pls_lit))
-                        .stroke(1.0, BORDER_SUBTLE)
-                        .child(text("PLS (.pls)", bold(11.0, TEXT))),
-                )
-                .child(
-                    row()
-                        .id(export_csv_id)
-                        .h(26.0)
-                        .px(12.0)
-                        .no_shrink()
-                        .radius(13.0)
-                        .center()
-                        .bg(SURFACE_HOVER.with_alpha(0.7 + 0.3 * csv_lit))
-                        .stroke(1.0, BORDER_SUBTLE)
-                        .child(text("CSV (.csv)", bold(11.0, TEXT))),
-                ),
-        )
-    } else {
-        None
-    };
-
-    // 7-second Undo alert banner with shrinking countdown progress bar
+    // 7-second Undo alert banner with standout danger styling and countdown bar
     let undo_banner = state.undo.as_ref().map(|u| {
         let rem = u.expires_at.saturating_duration_since(std::time::Instant::now()).as_secs_f32();
         let frac = (rem / UNDO_SECS).clamp(0.0, 1.0);
         let secs_left = rem.ceil() as usize;
         let u_lit = hover(ui, undo_btn_id);
         let c_lit = hover(ui, undo_close_id);
+        let alert = Color::hex(0xff6b6b);
+        let alert_soft = Color::hex(0xffb4ad);
+        let alert_bg = Color::hex(0x2d1719);
+        let alert_ink = Color::hex(0x1a0708);
         col()
             .w_full()
             .no_shrink()
             .radius(12.0)
             .clip()
-            .bg(Color::hex(0x232329))
-            .stroke(1.0, ACCENT.with_alpha(0.42))
+            .bg(alert_bg)
+            .stroke(1.0, alert.with_alpha(0.62))
             .child(
                 row()
                     .w_full()
-                    .pad(8.0, 12.0, 8.0, 12.0)
+                    .pad(8.0, 12.0, 8.0, 10.0)
                     .align_center()
                     .justify_between()
                     .gap(10.0)
-                    .child(text(format!("{} ({secs_left}s)", u.label), font(12.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                    .child(
+                        row()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(8.0)
+                            .align_center()
+                            .child(
+                                row()
+                                    .size(22.0, 22.0)
+                                    .radius(11.0)
+                                    .no_shrink()
+                                    .center()
+                                    .bg(alert.with_alpha(0.20))
+                                    .child(icon("close", 10.5, alert_soft)),
+                            )
+                            .child(text(u.label.clone(), bold(12.0, Color::hex(0xfff1f0)).lines(1)).grow(1.0).min_w(0.0))
+                            .child(
+                                row()
+                                    .h(20.0)
+                                    .px(7.0)
+                                    .radius(10.0)
+                                    .no_shrink()
+                                    .center()
+                                    .bg(alert.with_alpha(0.18))
+                                    .child(text(format!("{secs_left}s"), bold(11.0, alert_soft))),
+                            ),
+                    )
                     .child(
                         row()
                             .gap(6.0)
@@ -969,11 +1067,11 @@ pub fn view<'a>(
                                 row()
                                     .id(undo_btn_id)
                                     .h(26.0)
-                                    .px(12.0)
+                                    .px(13.0)
                                     .radius(13.0)
                                     .center()
-                                    .bg(ACCENT.with_alpha(0.90 + 0.10 * u_lit))
-                                    .child(text("Undo", bold(11.5, ACCENT_INK))),
+                                    .bg(alert.lerp(Color::hex(0xff9494), u_lit))
+                                    .child(text("Undo", bold(11.5, alert_ink))),
                             )
                             .child(
                                 row()
@@ -981,8 +1079,8 @@ pub fn view<'a>(
                                     .size(24.0, 24.0)
                                     .radius(12.0)
                                     .center()
-                                    .bg(SURFACE_HOVER.with_alpha(0.5 + 0.5 * c_lit))
-                                    .child(icon("close", 11.0, TEXT_SECONDARY)),
+                                    .bg(alert.with_alpha(0.10 + 0.16 * c_lit))
+                                    .child(icon("close", 11.0, alert_soft)),
                             ),
                     ),
             )
@@ -990,8 +1088,8 @@ pub fn view<'a>(
                 row()
                     .w_full()
                     .h(3.0)
-                    .bg(Color::WHITE.with_alpha(0.08))
-                    .child_if(frac > 0.005, || div().grow(frac).h(3.0).bg(ACCENT))
+                    .bg(alert.with_alpha(0.18))
+                    .child_if(frac > 0.005, || div().grow(frac).h(3.0).bg(alert))
                     .child_if(frac < 0.995, || div().grow((1.0 - frac).max(0.001)).h(3.0)),
             )
     });
@@ -1016,7 +1114,7 @@ pub fn view<'a>(
                     font(12.0, TEXT_TERTIARY),
                 )),
         )
-        .child(row().gap(8.0).align_center().child(search_widget).child(filter_btn).child(export_btn));
+        .child(row().gap(8.0).align_center().child(search_widget).child(filter_btn));
 
     // Row 2: Sort pills (single-line horizontal scroll on narrow widths so toolbar height stays stable) + view switcher
     let mut sort_pills = row().grow(1.0).min_w(0.0).gap(6.0).scroll_x(id("pl-sort-strip")).align_center();
@@ -1239,14 +1337,13 @@ pub fn view<'a>(
         .no_shrink()
         .pad(14.0, 16.0, 12.0, 16.0)
         .gap(10.0)
-        .child(toolbar_row_1)
-        .child(toolbar_row_2)
-        .child_opt(export_strip)
+        .child(toolbar_row_1.offset(0.0, -6.0 * (1.0 - motion.toolbar_progress)).opacity(motion.toolbar_progress.clamp(0.0, 1.0)))
+        .child(toolbar_row_2.offset(8.0 * (1.0 - motion.sorting_progress), 0.0).opacity(motion.sorting_progress.clamp(0.0, 1.0)))
         .child_opt(filter_strip)
         .child_opt(batch_bar)
         .child_opt(undo_banner);
 
-    let list_id = id("pl-rows");
+    let list_id = state.active_list_id();
     let right_inner_w = ui
         .rect(list_id)
         .map(|r| (r.w - 28.0).max(200.0))
@@ -1319,11 +1416,13 @@ pub fn view<'a>(
         .w_full()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.84))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, Color::WHITE.with_alpha(0.08 + 0.14 * (1.0 - motion.toolbar_progress)))
         .clip()
+        .offset(10.0 * (1.0 - motion.toolbar_progress), 0.0)
+        .opacity(motion.toolbar_progress.max(0.01).clamp(0.0, 1.0))
         .child(sticky_toolbar)
         .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE))
-        .child(scroll_list);
+        .child(scroll_list.opacity(motion.tracks_progress.clamp(0.0, 1.0)));
     let tracks_card = if split {
         tracks_card_base.h_full().min_h(0.0)
     } else {
@@ -1476,9 +1575,14 @@ fn build_full_stats_screen<'a>(
     activity: Option<&mochy_core::library::PlaylistActivity>,
     loading: bool,
     attribution: AttributionMode,
+    morph: f32,
     back_id: Id,
     action: &mut Action,
 ) -> El<'a> {
+    let m = morph.clamp(0.0, 1.0);
+    let ease_out = |x: f32| 1.0 - (1.0 - x).powi(3);
+    let seg = |a: f32, b: f32| ease_out(((m - a) / (b - a).max(0.001)).clamp(0.0, 1.0));
+    let chart_fill = seg(0.18, 0.96);
     let usable = (frame.width - frame.content_x - frame.gutter).max(260.0);
     let wide = usable >= 780.0;
 
@@ -1595,7 +1699,7 @@ fn build_full_stats_screen<'a>(
                 if a.rank > 0 { format!("{} · {}", a.tier, a.tier_hint) } else { "Local & synced playlists".into() },
                 a.rank > 0,
             ))
-            .child(metric_card("AFFINITY SCORE", format!("{:.1}", a.score), "√plays·18 + √min·12 + depth".into(), false))
+            .child(metric_card("AFFINITY SCORE", format!("{:.1}", a.score), "Plays here + Visits + Recency + Base".into(), false))
             .child(metric_card("TOTAL PLAYS", format_num(a.total_plays), format!("{} heard · {} unplayed", a.played_count, a.unplayed_tracks), false))
             .child(metric_card(
                 "LISTENING TIME",
@@ -1618,7 +1722,7 @@ fn build_full_stats_screen<'a>(
                         if a.rank > 0 { format!("{} · {}", a.tier, a.tier_hint) } else { "Unranked".into() },
                         a.rank > 0,
                     ))
-                    .child(metric_card("AFFINITY SCORE", format!("{:.1}", a.score), "√plays·18 + √min·12 + depth".into(), false)),
+                    .child(metric_card("AFFINITY SCORE", format!("{:.1}", a.score), "Plays here + Visits + Recency + Base".into(), false)),
             )
             .child(
                 row()
@@ -1636,7 +1740,7 @@ fn build_full_stats_screen<'a>(
 
     let overview_card = {
         let gauge = |label: &'static str, right_val: String, pct: f32, tint: Color| -> El<'a> {
-            let p = pct.clamp(0.0, 1.0);
+            let p = (pct.clamp(0.0, 1.0)) * chart_fill;
             col()
                 .w_full()
                 .gap(5.0)
@@ -1726,7 +1830,8 @@ fn build_full_stats_screen<'a>(
             hovered_bar = Some((i, d.plays, d.listen_ms));
         }
         let h_frac = if d.plays == 0 { 0.0 } else { (d.plays as f32 / max_recent).clamp(0.08, 1.0) };
-        let bar_h = if d.plays == 0 { 6.0 } else { (h_frac * 124.0).round().max(10.0) };
+        let bar_stagger = seg(0.12 + i as f32 * 0.035, 0.56 + i as f32 * 0.035);
+        let bar_h = if d.plays == 0 { 6.0 } else { (h_frac * 124.0 * bar_stagger).round().max(8.0) };
         let bar_col = if d.plays == 0 {
             Color::WHITE.with_alpha(0.07 + 0.08 * lit)
         } else {
@@ -2185,6 +2290,8 @@ fn build_full_stats_screen<'a>(
         .h_full()
         .gap(BENTO_GAP)
         .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
+        .scale(0.95 + 0.05 * ease_out(m))
+        .opacity(ease_out(m).max(0.01))
         .child(header)
         .child(top_metrics)
         .child_opt(visits_card)

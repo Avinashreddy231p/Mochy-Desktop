@@ -70,6 +70,9 @@ enum Act {
     Repeat,
     Speed,
     Translation,
+    ExportM3u,
+    ExportPls,
+    ExportCsv,
 }
 
 // one card or row, what it does, its icon and its words
@@ -104,6 +107,7 @@ enum Then {
     Radio,
     AddTo(String, String),
     NewPlaylist,
+    Export(&'static str, String),
 }
 
 // whose songs a sheet is waiting on
@@ -348,9 +352,25 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             }
             (play, vec![lists.to_vec(), more])
         }
-        Target::Playlist(_) => (play, vec![lists.to_vec(), vec![Item(Act::StartRadio, "radio", "Start radio"), Item(Act::Share, "share", "Share")]]),
+        Target::Playlist(_) => (
+            play,
+            vec![
+                lists.to_vec(),
+                vec![
+                    Item(Act::ExportM3u, "download", "Export M3U8 (.m3u8)"),
+                    Item(Act::ExportPls, "download", "Export PLS (.pls)"),
+                    Item(Act::ExportCsv, "download", "Export CSV (.csv)"),
+                ],
+                vec![Item(Act::StartRadio, "radio", "Start radio"), Item(Act::Share, "share", "Share")],
+            ],
+        ),
         Target::Own { id, editable, .. } => {
             let mut groups = vec![lists.to_vec()];
+            groups.push(vec![
+                Item(Act::ExportM3u, "download", "Export M3U8 (.m3u8)"),
+                Item(Act::ExportPls, "download", "Export PLS (.pls)"),
+                Item(Act::ExportCsv, "download", "Export CSV (.csv)"),
+            ]);
             if *editable {
                 let pinned = shell.library.snapshot().is_some_and(|s| s.playlists.iter().any(|p| p.id == *id && p.is_pinned));
                 groups.push(vec![Item(Act::Edit, "list", "Edit"), Item(Act::Pin, "pin", if pinned { "Unpin" } else { "Pin" }), Item(Act::Delete, "close", "Delete")]);
@@ -561,7 +581,17 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         (Act::ViewAlbum, Target::Song { song, .. }) => match song.album.clone() {
             Some(album) => {
                 shell.full_open = false;
-                shell.open(Opened { id: CollectionId::Album(album.id), title: album.name, cover: Some(song.thumbnail.clone()) }, ui.clicked_rect());
+                let aid = if album.id.trim().is_empty() {
+                    let lead = mochy_core::local::expand_artist_refs(&song.artists, &super::settings_prefs::artist_separators(&shell.settings))
+                        .into_iter()
+                        .next()
+                        .map(|a| a.name)
+                        .unwrap_or_default();
+                    format!("lookup:{}|{lead}", album.name.trim())
+                } else {
+                    album.id
+                };
+                shell.open(Opened { id: CollectionId::Album(aid), title: album.name, cover: Some(song.thumbnail.clone()) }, ui.clicked_rect());
             }
             None => shell.toast("This song isn't part of an album.".into()),
         },
@@ -571,7 +601,12 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 Target::Album(album) => album.artists.clone(),
                 _ => Vec::new(),
             };
-            match artists.into_iter().find(|a| a.id.is_some()) {
+            match artists
+                .iter()
+                .find(|a| a.id.as_deref().is_some_and(|i| !i.trim().is_empty()))
+                .or_else(|| artists.iter().find(|a| !a.name.trim().is_empty()))
+                .cloned()
+            {
                 Some(a) => {
                     shell.full_open = false;
                     shell.open_artist(a.id.unwrap_or_default(), a.name, ui.clicked_rect());
@@ -580,6 +615,17 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             }
         }
         (Act::RemoveFromPlaylist, Target::Song { song, playlist: Some(playlist_id), .. }) => {
+            let pname = shell
+                .library
+                .snapshot()
+                .and_then(|s| s.playlists.iter().find(|p| p.id == *playlist_id).map(|p| p.name.clone()))
+                .unwrap_or_else(|| "playlist".to_string());
+            shell.playlist_ui.push_undo(
+                format!("Taken out of the {pname} playlist: \u{201c}{}\u{201d}", song.title),
+                playlist_id.clone(),
+                pname,
+                vec![song.clone()],
+            );
             shell.backend.playlist(PlaylistEdit::Remove { song_id: song.id.clone(), playlist_id: playlist_id.clone() });
         }
         (Act::RemoveFromQueue, Target::Song { song, queued: Some(at), .. }) => {
@@ -599,6 +645,9 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         (Act::PlayNext, _) => with_songs(shell, &target, Then::PlayNext),
         (Act::AddToQueue, _) => with_songs(shell, &target, Then::AddToQueue),
         (Act::StartRadio, _) => with_songs(shell, &target, Then::Radio),
+        (Act::ExportM3u, _) => with_songs(shell, &target, Then::Export("m3u", target_title(&target))),
+        (Act::ExportPls, _) => with_songs(shell, &target, Then::Export("pls", target_title(&target))),
+        (Act::ExportCsv, _) => with_songs(shell, &target, Then::Export("csv", target_title(&target))),
         _ => {}
     }
 }
@@ -628,7 +677,11 @@ fn delete_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
     }
     if let (true, Target::Own { id: playlist_id, .. }) = (ui.clicked(id("sheet-confirm")), &target) {
         shell.sheet.open = false;
+        let viewing_deleted = shell.route.as_ref().is_some_and(|p| matches!(&p.opened.id, CollectionId::Playlist(pid) if pid == playlist_id));
         shell.backend.playlist(PlaylistEdit::Delete(playlist_id.clone()));
+        if viewing_deleted {
+            shell.close_route();
+        }
     }
 }
 
@@ -699,6 +752,16 @@ fn arrived(shell: &mut Shell, what: &Waiting, songs: Option<Vec<SongItem>>) {
     }
 }
 
+fn target_title(target: &Target) -> String {
+    match target {
+        Target::Own { name, .. } => name.clone(),
+        Target::Playlist(p) => p.title.clone(),
+        Target::Album(a) => a.title.clone(),
+        Target::Song { song, .. } => song.title.clone(),
+        Target::Artist { .. } => "playlist".to_string(),
+    }
+}
+
 fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
     let Some(first) = songs.first().cloned() else {
         return shell.toast("nothing here".into());
@@ -729,6 +792,9 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
         }
         Then::AddTo(playlist_id, name) => shell.backend.playlist(PlaylistEdit::AddAll { songs, playlist_id, name }),
         Then::NewPlaylist => super::playlist_form::open_new(shell, songs),
+        Then::Export(fmt, title) => {
+            shell.backend.export_playlist(title, songs, fmt);
+        }
     }
 }
 
@@ -1051,7 +1117,7 @@ fn card<'a>(ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
 fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
     let me = act_id(act);
     let lit = hover(ui, me);
-    let tint = if matches!(act, Act::Delete) { DANGER } else { TEXT };
+    let tint = if matches!(act, Act::Delete | Act::RemoveFromPlaylist | Act::RemoveFromQueue) { DANGER } else { TEXT };
     let badge: Option<(String, bool)> = match act {
         Act::ToggleYtVideo => {
             let on = yt_video_enabled(&shell.settings);

@@ -64,6 +64,7 @@ pub enum LibraryAction {
     Menu(YTItem),
     // the new playlist tile, which opens the playlist sheet
     NewPlaylist,
+    ImportPlaylist,
     TogglePin(String),
     Delete(String),
 }
@@ -163,7 +164,7 @@ impl LibraryPage {
             }
             // playing and the song menu are the shell's to do
             // the shell answers these itself
-            LibraryAction::Play(..) | LibraryAction::Shuffle(..) | LibraryAction::Unlike(..) | LibraryAction::Menu(_) | LibraryAction::NewPlaylist => None,
+            LibraryAction::Play(..) | LibraryAction::Shuffle(..) | LibraryAction::Unlike(..) | LibraryAction::Menu(_) | LibraryAction::NewPlaylist | LibraryAction::ImportPlaylist => None,
         }
     }
 
@@ -188,6 +189,9 @@ impl LibraryPage {
         // the new playlist field is the one thing here that types, so it goes before the page borrows the rest
         if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
+        }
+        if ui.clicked(id("lib-import-playlist")) {
+            action = LibraryAction::ImportPlaylist;
         }
         let (sort_dropdown_el, mut sort_overlay, picked_sort) = if self.filter == 2 || self.filter == 3 {
             let (el, ov, picked) = crate::widgets::sort_dropdown(ui, "lib-songs-sort", &SONG_SORTS, self.song_sort, &mut self.sort_open, frame.width);
@@ -246,6 +250,22 @@ impl LibraryPage {
             .scale(new_h_press)
             .child(icon("plus", 13.0, TEXT))
             .child(text("New playlist", bold(13.0, TEXT)));
+        let imp_id = id("lib-import-playlist");
+        let imp_lit = hover(ui, imp_id);
+        let imp_press = bounce(ui, imp_id, 1.0, 0.95);
+        let imp_btn = row()
+            .id(imp_id)
+            .h(38.0)
+            .px(14.0)
+            .gap(6.0)
+            .radius(19.0)
+            .align_center()
+            .no_shrink()
+            .bg(SURFACE.lerp(SURFACE_HOVER, imp_lit))
+            .stroke(1.0, BORDER_SUBTLE)
+            .scale(imp_press)
+            .child(icon("playlistAdd", 13.0, TEXT))
+            .child(text("Import", bold(13.0, TEXT)));
         let toolbar = row()
             .w_full()
             .wrap()
@@ -254,7 +274,7 @@ impl LibraryPage {
             .gap(10.0)
             .margin(16.0, 0.0, 0.0, 0.0)
             .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter))
-            .child(new_btn);
+            .child(row().gap(8.0).align_center().child(imp_btn).child(new_btn));
         page = page.child(header_row).child(toolbar);
         let Some(snap) = &this.snapshot else {
             return (div().w_full().h_full().child(page.child(skeleton_grid())), action, dl_action);

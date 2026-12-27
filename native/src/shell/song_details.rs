@@ -79,16 +79,38 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, page: Page, song: &SongItem) {
                 if let Some(album) = song.album.clone() {
                     shell.sheet.close();
                     shell.full_open = false;
-                    shell.open(Opened { id: CollectionId::Album(album.id), title: album.name, cover: Some(song.thumbnail.clone()) }, ui.clicked_rect());
+                    let aid = if album.id.trim().is_empty() {
+                        let lead = mochy_core::local::expand_artist_refs(&song.artists, &super::settings_prefs::artist_separators(&shell.settings))
+                            .into_iter()
+                            .next()
+                            .map(|a| a.name)
+                            .unwrap_or_default();
+                        format!("lookup:{}|{lead}", album.name.trim())
+                    } else {
+                        album.id
+                    };
+                    shell.open(Opened { id: CollectionId::Album(aid), title: album.name, cover: Some(song.thumbnail.clone()) }, ui.clicked_rect());
                 }
                 return;
             }
-            let artists: Vec<_> = song.artists.iter().filter(|a| a.id.as_deref().is_some_and(|i| !i.is_empty())).cloned().collect();
+            let seps = super::settings_prefs::artist_separators(&shell.settings);
+            let artists = mochy_core::local::expand_artist_refs(&song.artists, &seps);
             for (i, artist) in artists.into_iter().enumerate() {
                 if ui.clicked(id_at("sd-artist", i)) {
                     shell.sheet.close();
                     shell.full_open = false;
-                    shell.open_artist(artist.id.unwrap_or_default(), artist.name, ui.clicked_rect());
+                    let resolved_id = artist
+                        .id
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            about
+                                .artists
+                                .iter()
+                                .find(|a| a.name.eq_ignore_ascii_case(artist.name.trim()))
+                                .and_then(|a| a.id.clone().filter(|s| !s.trim().is_empty()))
+                        })
+                        .unwrap_or_default();
+                    shell.open_artist(resolved_id, artist.name, ui.clicked_rect());
                     return;
                 }
             }
@@ -113,7 +135,8 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui, page: Page, song: &SongItem) {
             }
             for (i, artist) in about.artists.iter().enumerate() {
                 if ui.clicked(id_at("sd-by-artist", i)) {
-                    if let Some(aid) = artist.id.clone().filter(|s| !s.is_empty()) {
+                    let aid = artist.id.clone().unwrap_or_default();
+                    if !aid.trim().is_empty() || !artist.name.trim().is_empty() {
                         shell.sheet.close();
                         shell.full_open = false;
                         shell.open_artist(aid, artist.name.clone(), ui.clicked_rect());
@@ -230,12 +253,16 @@ fn build_details<'a>(
     // artists and album grouped in one tile list like the rest of the player menu
     let mut nav_group = col().w_full().radius(16.0).bg(TILE).clip();
     let mut nav_rows = 0usize;
-    let credited: Vec<_> = song.artists.iter().filter(|a| a.id.as_deref().is_some_and(|i| !i.is_empty())).collect();
+    let seps = mochy_core::local::artist_separators();
+    let credited = mochy_core::local::expand_artist_refs(&song.artists, &seps);
     for (i, artist) in credited.iter().enumerate() {
         let avatar_url = about
             .artists
             .iter()
-            .find(|a| a.id == artist.id || a.name.eq_ignore_ascii_case(&artist.name))
+            .find(|a| {
+                (a.id.is_some() && a.id == artist.id)
+                    || a.name.eq_ignore_ascii_case(artist.name.trim())
+            })
             .and_then(|a| a.image_url.as_deref());
         let badge = detail_image(covers, avatar_url, 13.0, "artist");
         nav_group = nav_group.child(menu_detail_row(ui, id_at("sd-artist", i), crate::i18n::tr((format!("View {}", artist.name)).into()).into_owned(), true, badge, false));

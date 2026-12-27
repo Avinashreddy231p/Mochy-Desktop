@@ -415,6 +415,24 @@ pub fn rank_score(plays: usize, play_time_ms: i64) -> f32 {
     ((play_part + time_part + depth_bonus) * 10.0).round() / 10.0
 }
 
+// playlist affinity score prioritizing intentional playlist engagement (plays here, visits, recency) over passive song overlap
+pub fn playlist_rank_score(song_plays: usize, play_time_ms: i64, activity: Option<&PlaylistActivity>, now_ms: i64) -> f32 {
+    let base = rank_score(song_plays, play_time_ms) * 0.55;
+    let Some(ac) = activity else {
+        return (base * 10.0).round() / 10.0;
+    };
+    let plays_here_part = (ac.in_playlist_plays as f32).sqrt() * 28.0;
+    let visits_part = (ac.visits as f32).sqrt() * 16.0;
+    let recency_bonus = |ts: Option<i64>, max_bonus: f32| -> f32 {
+        let Some(t) = ts else { return 0.0 };
+        let days_ago = ((now_ms - t).max(0) as f32) / 86_400_000.0;
+        max_bonus * (1.0 - days_ago / 30.0).clamp(0.0, 1.0)
+    };
+    let play_recency = recency_bonus(ac.last_in_playlist_play_at, 35.0);
+    let visit_recency = recency_bonus(ac.last_visited_at, 20.0);
+    ((base + plays_here_part + visits_part + play_recency + visit_recency) * 10.0).round() / 10.0
+}
+
 // percentile-based tier so S+/S/A feel equally fair across 7D vs All time and Songs vs Artists vs Albums
 pub fn rank_tier_percentile(rank: usize, total: usize) -> &'static str {
     if total == 0 || rank == 0 {
@@ -1720,7 +1738,42 @@ impl Library {
         assign_ranks(&mut artist_stats, None);
         assign_ranks(&mut artist_id_stats, None);
         assign_ranks(&mut album_stats, Some(&album_primary_keys));
-        assign_ranks(&mut playlist_stats, None);
+        // ensure playlists with visits or in-playlist plays are ranked even before individual song plays accumulate
+        let now_ms = Utc::now().timestamp_millis();
+        for (pid, ac) in &store.playlist_activity {
+            if (ac.visits > 0 || ac.in_playlist_plays > 0)
+                && (store.playlists.iter().any(|p| p.id == *pid) || store.mirrored.iter().any(|p| p.id == *pid))
+            {
+                let e = playlist_stats.entry(pid.clone()).or_default();
+                if let Some(t) = ac.last_in_playlist_play_at.or(ac.last_visited_at) {
+                    e.last_played_at = Some(e.last_played_at.map_or(t, |p| p.max(t)));
+                }
+            }
+        }
+        let mut pl_order: Vec<(String, f32, usize, i64)> = playlist_stats
+            .iter_mut()
+            .map(|(k, st)| {
+                let ac = store.playlist_activity.get(k);
+                st.score = playlist_rank_score(st.plays, st.play_time_ms, ac, now_ms);
+                let in_pl = ac.map_or(0, |a| a.in_playlist_plays);
+                (k.clone(), st.score, in_pl + st.plays, st.play_time_ms)
+            })
+            .collect();
+        pl_order.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        let pl_total = pl_order.len();
+        for (idx, (k, _, _, _)) in pl_order.into_iter().enumerate() {
+            if let Some(st) = playlist_stats.get_mut(&k) {
+                let rank = idx + 1;
+                st.rank = rank;
+                st.tier = rank_tier_percentile(rank, pl_total).to_string();
+            }
+        }
         let _ = artist_id_to_names;
         for (alias, target) in album_alias_map {
             // never overwrite a distinct album whose own canonical key happens to equal this alias, or an ambiguous name
@@ -1840,6 +1893,7 @@ impl Library {
             &store.events,
             &store.skips,
             &liked_ids,
+            store.playlist_activity.get(playlist_id),
             created_at,
             rank,
             total_ranked,

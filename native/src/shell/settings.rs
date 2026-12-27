@@ -70,6 +70,7 @@ pub(crate) struct SettingsUi {
     pub phone_page: bool,
     pub phone_covers: bool,
     pub confirm_reset_app: bool,
+    pub new_separator: String,
 }
 
 impl Default for SettingsUi {
@@ -85,6 +86,7 @@ impl Default for SettingsUi {
             phone_page: false,
             phone_covers: false,
             confirm_reset_app: false,
+            new_separator: String::new(),
         }
     }
 }
@@ -2175,7 +2177,7 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a
 
 // local music
 
-fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a> {
+fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("loc-add")) {
         shell.backend.pick_music_folder();
     }
@@ -2276,6 +2278,96 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
         }
         out = out.child(section_title("Imported files")).child(files);
     }
+
+    // artist separators editor for offline/downloaded multi-artist tags
+    let mut seps = crate::shell::settings_prefs::artist_separators(&shell.settings);
+    let mut seps_changed = false;
+    let mut remove_sep = None;
+    for (idx, _) in seps.iter().enumerate() {
+        if ui.clicked(id_at("loc-sep-rm", idx)) {
+            remove_sep = Some(idx);
+        }
+    }
+    if let Some(idx) = remove_sep {
+        if idx < seps.len() {
+            seps.remove(idx);
+            seps_changed = true;
+        }
+    }
+    if ui.clicked(id("loc-sep-reset")) {
+        seps = mochy_core::local::DEFAULT_ARTIST_SEPARATORS.iter().map(|s| s.to_string()).collect();
+        seps_changed = true;
+    }
+    let (sep_input, _, sep_submitted) = text_field(
+        ui,
+        id("loc-sep-input"),
+        &mut shell.settings_ui.new_separator,
+        TextFieldOpts {
+            placeholder: "Add separator (e.g. &, x, with)",
+            max_len: 16,
+            clearable: true,
+            height: 36.0,
+            radius: 18.0,
+            font_size: 13.0,
+            ..TextFieldOpts::default()
+        },
+    );
+    if ui.clicked(id("loc-sep-add")) || sep_submitted {
+        let candidate = shell.settings_ui.new_separator.trim().to_string();
+        if !candidate.is_empty() && !seps.iter().any(|s| s.eq_ignore_ascii_case(&candidate)) {
+            seps.push(candidate);
+            seps_changed = true;
+        }
+        shell.settings_ui.new_separator.clear();
+    }
+    if seps_changed {
+        crate::shell::settings_prefs::set_artist_separators(&mut shell.settings, seps.clone());
+        *dirty = true;
+    }
+
+    let mut chips = row().w_full().wrap().gap(8.0);
+    if seps.is_empty() {
+        chips = chips.child(text("No separators active — artist tags stay combined as written.", font(12.0, TEXT_SECONDARY)));
+    } else {
+        for (idx, sep) in seps.iter().enumerate() {
+            let cid = id_at("loc-sep-rm", idx);
+            let ch = hover(ui, cid);
+            let cs = bounce(ui, cid, 1.0, 0.94);
+            chips = chips.child(
+                row()
+                    .id(cid)
+                    .h(30.0)
+                    .px(12.0)
+                    .gap(6.0)
+                    .radius(15.0)
+                    .align_center()
+                    .bg(Color::WHITE.with_alpha(0.08 + 0.08 * ch))
+                    .stroke(1.0, BORDER_SUBTLE)
+                    .scale(cs)
+                    .child(text(sep.clone(), bold(12.5, TEXT)))
+                    .child(icon("close", 10.5, TEXT_SECONDARY.lerp(TEXT, ch))),
+            );
+        }
+    }
+
+    let sep_card = card_group().child(
+        col()
+            .w_full()
+            .p(14.0)
+            .gap(12.0)
+            .child(text("Split multi-artist tags on offline & downloaded songs into separate clickable artists. Click a separator to remove it.", font(12.5, TEXT_SECONDARY)))
+            .child(chips)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .align_center()
+                    .child(sep_input.grow(1.0).min_w(0.0))
+                    .child(action_pill(ui, id("loc-sep-add"), "Add", false, true))
+                    .child(action_pill(ui, id("loc-sep-reset"), "Reset defaults", false, false)),
+            ),
+    );
+    out = out.child(section_title("Artist separators")).child(sep_card);
     out
 }
 

@@ -152,6 +152,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Show device playlists in Playlists", keywords: "mirror synced device playlists auto show library sidebar", cat: Category::Devices, sub: None },
     SearchEntry { title: "Local music folders", keywords: "flac mp3 m4a local", cat: Category::Local, sub: None },
     SearchEntry { title: "Use my source order", keywords: "lyrics provider order priority custom sort override", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "Artist separators", keywords: "local offline split multiple artists delimiter comma semicolon slash feat ft", cat: Category::Local, sub: None },
     SearchEntry { title: "Reset whole app", keywords: "factory reset erase wipe clear all data profiles start fresh", cat: Category::Advanced, sub: None },
     SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::Experimental, sub: None },
 ];
@@ -609,6 +610,29 @@ pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
             e.title.to_lowercase().contains(&q) || e.keywords.to_lowercase().contains(&q) || e.cat.label().to_lowercase().contains(&q) || translated(e.title) || translated(e.cat.label()) || ko(e.title) || ko(e.cat.label())
         })
         .collect()
+}
+
+pub(crate) fn artist_separators(settings: &AppSettings) -> Vec<String> {
+    if let Some(arr) = dig(&settings.prefs, &["local", "artistSeparators"]).and_then(Value::as_array) {
+        return arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    mochy_core::local::DEFAULT_ARTIST_SEPARATORS.iter().map(|s| s.to_string()).collect()
+}
+
+pub(crate) fn set_artist_separators(settings: &mut AppSettings, seps: Vec<String>) {
+    let cleaned: Vec<String> = seps.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let arr = Value::Array(cleaned.iter().map(|s| Value::String(s.clone())).collect());
+    set_pref(settings, &["local", "artistSeparators"], arr);
+    mochy_core::local::set_artist_separators(cleaned);
+}
+
+pub(crate) fn sync_artist_separators(settings: &AppSettings) {
+    mochy_core::local::set_artist_separators(artist_separators(settings));
 }
 
 #[cfg(test)]

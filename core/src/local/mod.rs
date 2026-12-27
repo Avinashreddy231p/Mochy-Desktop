@@ -6,9 +6,126 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 use tokio::sync::RwLock;
+
+pub const DEFAULT_ARTIST_SEPARATORS: &[&str] = &[",", ";", "/", "feat.", "ft."];
+
+static ARTIST_SEPS: OnceLock<std::sync::RwLock<Vec<String>>> = OnceLock::new();
+
+fn artist_seps_lock() -> &'static std::sync::RwLock<Vec<String>> {
+    ARTIST_SEPS.get_or_init(|| std::sync::RwLock::new(DEFAULT_ARTIST_SEPARATORS.iter().map(|s| s.to_string()).collect()))
+}
+
+pub fn artist_separators() -> Vec<String> {
+    artist_seps_lock().read().map(|g| g.clone()).unwrap_or_else(|_| DEFAULT_ARTIST_SEPARATORS.iter().map(|s| s.to_string()).collect())
+}
+
+pub fn set_artist_separators(seps: Vec<String>) {
+    let cleaned: Vec<String> = seps.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    if let Ok(mut g) = artist_seps_lock().write() {
+        *g = cleaned;
+    }
+}
+
+fn is_word_sep(sep: &str) -> bool {
+    sep.chars().any(|c| c.is_alphanumeric())
+}
+
+fn split_once_sep(input: &str, sep: &str) -> Vec<String> {
+    if sep.is_empty() {
+        return vec![input.to_string()];
+    }
+    if !is_word_sep(sep) {
+        return input.split(sep).map(|s| s.to_string()).collect();
+    }
+    // case-insensitive match with non-alphanumeric boundaries so "feat." doesn't split inside words
+    let lower = input.to_lowercase();
+    let needle = sep.to_lowercase();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut search_from = 0usize;
+    while let Some(rel) = lower[search_from..].find(&needle) {
+        let idx = search_from + rel;
+        let end = idx + needle.len();
+        let left_ok = idx == 0 || !lower[..idx].chars().next_back().is_some_and(|c| c.is_alphanumeric());
+        let right_ok = end >= lower.len() || !lower[end..].chars().next().is_some_and(|c| c.is_alphanumeric());
+        if left_ok && right_ok {
+            if let Some(slice) = input.get(start..idx) {
+                parts.push(slice.to_string());
+            }
+            start = end;
+            search_from = end;
+        } else {
+            search_from = end.max(search_from + 1);
+        }
+        if search_from >= lower.len() {
+            break;
+        }
+    }
+    if let Some(tail) = input.get(start..) {
+        parts.push(tail.to_string());
+    }
+    parts
+}
+
+pub fn split_artist_names(raw: &str, seps: &[String]) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if seps.is_empty() {
+        return vec![trimmed.to_string()];
+    }
+    let mut parts = vec![trimmed.to_string()];
+    for sep in seps {
+        let s = sep.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let mut next = Vec::with_capacity(parts.len());
+        for p in parts {
+            next.extend(split_once_sep(&p, s));
+        }
+        parts = next;
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for p in parts {
+        let cleaned = p.trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ','));
+        if !cleaned.is_empty() && seen.insert(cleaned.to_lowercase()) {
+            out.push(cleaned.to_string());
+        }
+    }
+    if out.is_empty() {
+        vec![trimmed.to_string()]
+    } else {
+        out
+    }
+}
+
+pub fn expand_artist_refs(artists: &[ArtistRef], seps: &[String]) -> Vec<ArtistRef> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for a in artists {
+        let has_id = a.id.as_deref().is_some_and(|i| !i.trim().is_empty());
+        if has_id {
+            let key = format!("id:{}", a.id.as_deref().unwrap_or(""));
+            if seen.insert(key) {
+                seen.insert(format!("n:{}", a.name.trim().to_lowercase()));
+                out.push(a.clone());
+            }
+        } else {
+            for name in split_artist_names(&a.name, seps) {
+                if seen.insert(format!("n:{}", name.to_lowercase())) {
+                    out.push(ArtistRef { name, id: None });
+                }
+            }
+        }
+    }
+    out
+}
 
 pub const AUDIO: &[&str] = &["flac", "mp3", "m4a", "aac", "alac", "ogg", "oga", "opus", "wav", "aif", "aiff"];
 const COVERS: &[&str] = &["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg", "Cover.jpg", "Folder.jpg"];
@@ -39,14 +156,14 @@ pub struct LocalTrack {
 
 impl LocalTrack {
     pub fn song(&self) -> SongItem {
+        let seps = artist_separators();
         SongItem {
             id: self.id.clone(),
             title: self.title.clone(),
-            artists: if self.artist.is_empty() {
-                Vec::new()
-            } else {
-                vec![ArtistRef { name: self.artist.clone(), id: None }]
-            },
+            artists: split_artist_names(&self.artist, &seps)
+                .into_iter()
+                .map(|name| ArtistRef { name, id: None })
+                .collect(),
             album: if self.album.is_empty() {
                 None
             } else {

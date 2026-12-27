@@ -222,6 +222,8 @@ pub enum IntegrationNews {
 pub enum PlaylistEdit {
     // songs into one of yours, one from a song's sheet or a whole album or playlist
     AddAll { songs: Vec<SongItem>, playlist_id: String, name: String },
+    // songs restored from the 7-second undo banner
+    Restore { songs: Vec<SongItem>, playlist_id: String, name: String },
     Remove { song_id: String, playlist_id: String },
     // a song dragged onto another's spot in one of yours
     Move { playlist_id: String, song_id: String, onto: String },
@@ -322,8 +324,9 @@ enum Request {
     ExportPlaylist {
         title: String,
         songs: Vec<SongItem>,
-        format: String, // "m3u" or "pls"
+        format: String, // "m3u" or "pls" or "csv"
     },
+    ImportPlaylist,
     Library,
     Stats(StatsRange),
     StatsGenres(Vec<String>),
@@ -1112,6 +1115,34 @@ impl Backend {
                                     };
                                     Some(Reply::Toast(msg))
                                 }
+                                Request::ImportPlaylist => {
+                                    let Some(file) = crate::system::pick_file(
+                                        "Import playlist",
+                                        "Playlist files",
+                                        &["m3u", "m3u8", "pls", "csv"],
+                                    ).await else {
+                                        return Ok(None);
+                                    };
+                                    let name = file
+                                        .file_stem()
+                                        .map(|s| s.to_string_lossy().trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| "Imported playlist".into());
+                                    let text = std::fs::read_to_string(&file).map_err(|e| format!("Couldn't read file: {e}"))?;
+                                    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                                    let songs = parse_imported_playlist(&text, &ext);
+                                    if songs.is_empty() {
+                                        return Ok(Some(Reply::Toast("No playable tracks found in that file.".into())));
+                                    }
+                                    let count = songs.len();
+                                    let pid = mochy_core::library::new_playlist_id();
+                                    library.create_playlist(pid.clone(), name.clone(), None, None).await?;
+                                    library.add_all_to_playlist(songs, &pid).await?;
+                                    if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                        wake();
+                                    }
+                                    Some(Reply::Toast(format!("Imported \u{201c}{name}\u{201d} ({count} tracks).")))
+                                }
                                 // youtube music's own radio for the song, the queue that plays after a single pick
                                 Request::Next(song_id) => {
                                     let endpoint = WatchEndpoint {
@@ -1228,9 +1259,29 @@ impl Backend {
                                             library.add_all_to_playlist(songs.into_iter().map(downloads::original_song).collect(), &playlist_id).await?;
                                             Some(if count == 1 { format!("Added to {name}.") } else { format!("Added {count} songs to {name}.") })
                                         }
+                                        PlaylistEdit::Restore { songs, playlist_id, name } => {
+                                            let count = songs.len();
+                                            let first = songs.first().map(|s| s.title.clone()).unwrap_or_default();
+                                            library.add_all_to_playlist(songs.into_iter().map(downloads::original_song).collect(), &playlist_id).await?;
+                                            Some(if count == 1 {
+                                                format!("Restored \u{201c}{first}\u{201d} to the {name} playlist.")
+                                            } else {
+                                                format!("Restored {count} tracks to the {name} playlist.")
+                                            })
+                                        }
                                         PlaylistEdit::Remove { song_id, playlist_id } => {
+                                            let pname = library
+                                                .snapshot()
+                                                .await
+                                                .playlists
+                                                .into_iter()
+                                                .find(|p| p.id == playlist_id)
+                                                .map(|p| p.name);
                                             library.remove_from_playlist(&song_id, &playlist_id).await?;
-                                            Some("Taken out of the playlist.".to_string())
+                                            Some(match pname {
+                                                Some(name) => format!("Taken out of the {name} playlist."),
+                                                None => "Taken out of the playlist.".to_string(),
+                                            })
                                         }
                                         PlaylistEdit::Move { playlist_id, song_id, onto } => {
                                             library.move_in_playlist(&playlist_id, &song_id, &onto).await?;
@@ -1726,7 +1777,38 @@ impl Backend {
                                     Some(Reply::MoodCovers { browse_id, params, covers })
                                 }
                                 Request::Artist(id) => {
-                                    let result = match innertube.artist(&id).await {
+                                    let resolved_id = if let Some(query) = id.strip_prefix("lookup:") {
+                                        let needle = query.trim().to_lowercase();
+                                        let found = innertube.search(query, "artists").await.ok().and_then(|res| {
+                                            let mut fallback = None;
+                                            for item in res.items {
+                                                if let YTItem::Artist(a) = item {
+                                                    if a.id.trim().is_empty() {
+                                                        continue;
+                                                    }
+                                                    if a.title.trim().to_lowercase() == needle {
+                                                        return Some(a.id);
+                                                    }
+                                                    if fallback.is_none() {
+                                                        fallback = Some(a.id);
+                                                    }
+                                                }
+                                            }
+                                            fallback
+                                        });
+                                        match found {
+                                            Some(aid) => aid,
+                                            None => {
+                                                return Ok(Some(Reply::Artist {
+                                                    id,
+                                                    result: Err("This artist doesn't have a page on YouTube Music.".to_string()),
+                                                }));
+                                            }
+                                        }
+                                    } else {
+                                        id.clone()
+                                    };
+                                    let result = match innertube.artist(&resolved_id).await {
                                         Ok(page) => {
                                             // publish apple music editorial immediately for logo, still and bio before any fallback video lookup
                                             let http = innertube.http.clone();
@@ -2250,6 +2332,10 @@ impl Backend {
         let _ = self.requests.send(Request::ExportPlaylist { title, songs, format: format.to_string() });
     }
 
+    pub fn import_playlist(&self) {
+        let _ = self.requests.send(Request::ImportPlaylist);
+    }
+
     pub fn toggle_like(&self, song: SongItem) {
         let _ = self.requests.send(Request::ToggleLike(song));
     }
@@ -2625,7 +2711,50 @@ async fn load_collection(innertube: &InnerTube, library: &Library, id: &Collecti
     let sorry = |_| "Couldn't open this. Check your connection and try again.".to_string();
     match id {
         CollectionId::Album(browse_id) => {
-            let page = innertube.album(browse_id).await.map_err(sorry)?;
+            let resolved_id = if let Some(spec) = browse_id.strip_prefix("lookup:") {
+                let (title_q, artist_q) = spec.split_once('|').unwrap_or((spec, ""));
+                let title_needle = title_q.trim().to_lowercase();
+                let artist_needle = artist_q.trim().to_lowercase();
+                let query = if artist_q.trim().is_empty() {
+                    title_q.trim().to_string()
+                } else {
+                    format!("{} {}", title_q.trim(), artist_q.trim())
+                };
+                let found = innertube.search(&query, "albums").await.ok().and_then(|res| {
+                    let mut title_match = None;
+                    let mut fallback = None;
+                    for item in res.items {
+                        if let YTItem::Album(a) = item {
+                            if a.browse_id.trim().is_empty() {
+                                continue;
+                            }
+                            let t_eq = a.title.trim().to_lowercase() == title_needle;
+                            let a_eq = !artist_needle.is_empty()
+                                && a.artists.iter().any(|ar| {
+                                    let an = ar.name.trim().to_lowercase();
+                                    an == artist_needle || an.contains(&artist_needle) || artist_needle.contains(&an)
+                                });
+                            if t_eq && a_eq {
+                                return Some(a.browse_id);
+                            }
+                            if t_eq && title_match.is_none() {
+                                title_match = Some(a.browse_id.clone());
+                            }
+                            if fallback.is_none() {
+                                fallback = Some(a.browse_id);
+                            }
+                        }
+                    }
+                    title_match.or(fallback)
+                });
+                match found {
+                    Some(id) => id,
+                    None => return Err("Couldn't find this album on YouTube Music.".to_string()),
+                }
+            } else {
+                browse_id.clone()
+            };
+            let page = innertube.album(&resolved_id).await.map_err(sorry)?;
             let artists = page.album.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
             let subtitle = match (artists.is_empty(), page.album.year) {
                 (false, Some(y)) => format!("{artists} · {y}"),
@@ -2687,6 +2816,181 @@ fn csv_cell(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+fn extract_yt_id(target: &str) -> Option<String> {
+    let t = target.trim();
+    if let Some(pos) = t.find("v=") {
+        let id: String = t[pos + 2..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        if id.len() >= 8 {
+            return Some(id);
+        }
+    }
+    if let Some(pos) = t.find("youtu.be/") {
+        let id: String = t[pos + 9..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        if id.len() >= 8 {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn split_artist_title(raw: &str) -> (String, String) {
+    if let Some((a, t)) = raw.split_once(" - ") {
+        (a.trim().to_string(), t.trim().to_string())
+    } else {
+        (String::new(), raw.trim().to_string())
+    }
+}
+
+fn make_imported_song(target: &str, artist: String, title: String, album: Option<String>, duration: Option<i64>) -> Option<SongItem> {
+    let trimmed = target.trim();
+    let (id, source) = if let Some(yt_id) = extract_yt_id(trimmed) {
+        (yt_id, None)
+    } else if !trimmed.is_empty() && Path::new(trimmed).exists() {
+        (format!("local:{trimmed}"), Some(format!("local:{trimmed}")))
+    } else {
+        return None;
+    };
+    let clean_title = if title.trim().is_empty() {
+        Path::new(trimmed).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| id.clone())
+    } else {
+        title.trim().to_string()
+    };
+    let artists = if artist.trim().is_empty() {
+        Vec::new()
+    } else {
+        artist
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|name| mochy_core::youtube::models::ArtistRef { name: name.to_string(), id: None })
+            .collect()
+    };
+    let album_item = album.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).map(|name| mochy_core::youtube::models::AlbumRef { name, id: String::new() });
+    let thumbnail = if source.is_none() {
+        format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
+    } else {
+        String::new()
+    };
+    Some(SongItem {
+        id,
+        title: clean_title,
+        artists,
+        album: album_item,
+        duration: duration.filter(|&d| d > 0),
+        thumbnail,
+        explicit: false,
+        music_video_type: None,
+        source,
+    })
+}
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' {
+            in_quotes = true;
+        } else if c == ',' {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn parse_imported_playlist(text: &str, ext: &str) -> Vec<SongItem> {
+    let mut songs = Vec::new();
+    if ext == "pls" {
+        let mut files: HashMap<String, String> = HashMap::new();
+        let mut titles: HashMap<String, String> = HashMap::new();
+        let mut lens: HashMap<String, i64> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if let Some((k, v)) = line.split_once('=') {
+                let key = k.trim().to_ascii_lowercase();
+                if let Some(num) = key.strip_prefix("file") {
+                    if !files.contains_key(num) {
+                        order.push(num.to_string());
+                    }
+                    files.insert(num.to_string(), v.trim().to_string());
+                } else if let Some(num) = key.strip_prefix("title") {
+                    titles.insert(num.to_string(), v.trim().to_string());
+                } else if let Some(num) = key.strip_prefix("length") {
+                    if let Ok(d) = v.trim().parse::<i64>() {
+                        lens.insert(num.to_string(), d);
+                    }
+                }
+            }
+        }
+        for num in order {
+            let Some(file) = files.get(&num) else { continue };
+            let (artist, title) = titles.get(&num).map(|t| split_artist_title(t)).unwrap_or_default();
+            if let Some(song) = make_imported_song(file, artist, title, None, lens.get(&num).copied()) {
+                songs.push(song);
+            }
+        }
+    } else if ext == "csv" {
+        for (i, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let cols = parse_csv_line(line);
+            if i == 0 && cols.first().is_some_and(|h| h.eq_ignore_ascii_case("title")) {
+                continue;
+            }
+            let title = cols.first().cloned().unwrap_or_default();
+            let artist = cols.get(1).cloned().unwrap_or_default();
+            let album = cols.get(2).cloned();
+            let dur = cols.get(3).and_then(|d| d.trim().parse::<i64>().ok());
+            let source = cols.get(4).cloned().unwrap_or_default();
+            if let Some(song) = make_imported_song(&source, artist, title, album, dur) {
+                songs.push(song);
+            }
+        }
+    } else {
+        // M3U / M3U8
+        let mut pending_meta: Option<(String, String, Option<i64>)> = None;
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("#EXTINF:") {
+                let (dur_part, label_part) = rest.split_once(',').unwrap_or((rest, ""));
+                let dur = dur_part.trim().parse::<i64>().ok();
+                let (artist, title) = split_artist_title(label_part);
+                pending_meta = Some((artist, title, dur));
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let (artist, title, dur) = pending_meta.take().unwrap_or_default();
+            if let Some(song) = make_imported_song(line, artist, title, None, dur) {
+                songs.push(song);
+            }
+        }
+    }
+    songs
 }
 
 fn write_playlist_export(downloads: &Downloads, path: &Path, songs: &[SongItem], ext: &str) -> Result<(), String> {

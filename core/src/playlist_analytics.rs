@@ -1,7 +1,7 @@
 // dedicated playlist analytics engine: keeps all statistical computation, attribution, heatmaps,
 // completion rates, skip tracking, and concentration math out of UI code
 
-use crate::library::{rank_score, PlayEvent, Skip};
+use crate::library::{playlist_rank_score, PlayEvent, PlaylistActivity, Skip};
 use crate::youtube::models::SongItem;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use std::collections::{HashMap, HashSet};
@@ -138,6 +138,7 @@ pub fn compute(
     events: &[PlayEvent],
     skips: &[Skip],
     liked_ids: &HashSet<String>,
+    activity: Option<&PlaylistActivity>,
     created_at: Option<i64>,
     rank: usize,
     total_ranked_playlists: usize,
@@ -408,7 +409,7 @@ pub fn compute(
     let avg_plays_per_track = if total_tracks > 0 { total_plays as f32 / total_tracks as f32 } else { 0.0 };
     let avg_track_secs = if timed_tracks > 0 { total_runtime_secs / timed_tracks as i64 } else { 0 };
     let avg_completion_pct = if comp_cnt > 0 { Some(comp_sum / comp_cnt as f32) } else { None };
-    let score = rank_score(total_plays, total_listen_ms);
+    let score = playlist_rank_score(total_plays, total_listen_ms, activity, chrono::Utc::now().timestamp_millis());
     let percentile = if rank > 0 && total_ranked_playlists > 0 {
         Some((rank as f32 / total_ranked_playlists as f32) * 100.0)
     } else {

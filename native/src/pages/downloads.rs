@@ -552,34 +552,98 @@ fn playlist_view<'a>(
         let ready_songs: Vec<SongItem> = playlist.songs.iter()
             .filter_map(|s| offline_song(tracks.get(s.id.as_str())?))
             .collect();
-        for song in &playlist.songs {
+        let mut ordered_songs: Vec<&SongItem> = playlist.songs.iter().collect();
+        ordered_songs.sort_by_key(|song| match tracks.get(song.id.as_str()).map(|e| &e.status) {
+            Some(Status::Downloading { bytes, speed_bps, .. }) if *bytes > 0 || *speed_bps > 0.0 => 0u8,
+            Some(Status::Downloading { .. }) => 1u8,
+            Some(Status::Failed(_)) => 2u8,
+            Some(Status::Ready { .. }) => 3u8,
+            None if supported(song) => 4u8,
+            None => 5u8,
+        });
+        for song in ordered_songs {
             let entry = tracks.get(song.id.as_str());
             let row_key = id(&format!("pl-track-{}-{}", playlist.id, song.id));
             let retry_one = id(&format!("pl-retry-{}-{}", playlist.id, song.id));
-            let status_label = match entry.map(|e| &e.status) {
-                Some(Status::Ready { bytes }) => size(*bytes),
-                Some(Status::Downloading { .. }) => tr_str("Downloading").into(),
-                Some(Status::Failed(_)) => tr_str("Failed").into(),
-                None if supported(song) => tr_str("Missing").into(),
-                None => tr_str("Not downloadable").into(),
+            let cancel_one = id(&format!("pl-cancel-{}-{}", playlist.id, song.id));
+            let (status_label, progress_frac, fail_reason) = match entry.map(|e| &e.status) {
+                Some(Status::Ready { bytes }) => (size(*bytes), None, None),
+                Some(Status::Downloading { bytes, total, speed_bps }) if *bytes > 0 || *speed_bps > 0.0 => {
+                    let speed_txt = if *speed_bps > 0.0 { format!(" · {}/s", size(*speed_bps as u64)) } else { String::new() };
+                    if let Some(tot) = (*total).filter(|&t| t > 0) {
+                        let frac = (*bytes as f32 / tot as f32).clamp(0.0, 1.0);
+                        let lbl = format!("{} · {:.0}%{}{}", tr_str("Downloading"), frac * 100.0, if *bytes > 0 { format!(" · {}", size(*bytes)) } else { String::new() }, speed_txt);
+                        (lbl, Some(frac), None)
+                    } else {
+                        (format!("{} · {}{}", tr_str("Downloading"), size(*bytes), speed_txt), Some(0.0), None)
+                    }
+                }
+                Some(Status::Downloading { .. }) => (tr_str("Queued").into(), None, None),
+                Some(Status::Failed(reason)) => (tr_str("Failed").into(), None, Some(reason.as_str())),
+                None if supported(song) => (tr_str("Missing").into(), None, None),
+                None => (tr_str("Not downloadable").into(), None, None),
             };
             let is_ready = matches!(entry.map(|e| &e.status), Some(Status::Ready { .. }));
+            let is_downloading = matches!(entry.map(|e| &e.status), Some(Status::Downloading { .. }));
+            let is_failed = matches!(entry.map(|e| &e.status), Some(Status::Failed(_)));
+            let show_retry = !is_ready && !is_downloading && supported(song);
+            let show_remove = is_downloading || is_failed;
             if is_ready && ui.clicked(row_key) {
                 if let Some(pos) = ready_songs.iter().position(|s| s.id == song.id) {
                     action = Some(Action::Play(ready_songs.clone(), pos));
                 }
             }
-            if !is_ready && supported(song) && ui.clicked(retry_one) {
+            if show_remove && ui.clicked(cancel_one) {
+                action = Some(Action::Remove { id: song.id.clone(), cancel: is_downloading });
+            } else if show_retry && ui.clicked(retry_one) {
                 action = Some(Action::Retry(song.clone()));
             }
+            let cancel_lit = if show_remove { hover(ui, cancel_one) } else { 0.0 };
+            let status_color = if is_downloading {
+                ACCENT
+            } else if is_failed {
+                Color::hex(0xff8a80)
+            } else {
+                TEXT_SECONDARY
+            };
             track_list = track_list.child(
-                row().id(row_key).w_full().align_center().gap(10.0).px(10.0).py(7.0).radius(8.0)
+                col()
+                    .id(row_key)
+                    .w_full()
+                    .radius(8.0)
+                    .clip()
                     .bg(Color::WHITE.with_alpha(if is_ready { 0.04 } else { 0.02 }))
-                    .child(col().min_w(0.0).grow(1.0).gap(2.0)
-                        .child(text(song.title.clone(), bold(13.0, if is_ready { TEXT } else { TEXT_SECONDARY }).lines(1)))
-                        .child(text(song.artist_names(), font(11.5, TEXT_TERTIARY).lines(1))))
-                    .child(text(status_label, font(11.5, TEXT_SECONDARY)).no_shrink())
-                    .child_if(!is_ready && supported(song), || button(ui, retry_one, "Retry")),
+                    .child(
+                        row()
+                            .w_full()
+                            .align_center()
+                            .gap(10.0)
+                            .px(10.0)
+                            .py(7.0)
+                            .child(col().min_w(0.0).grow(1.0).gap(2.0)
+                                .child(text(song.title.clone(), bold(13.0, if is_ready || is_downloading { TEXT } else { TEXT_SECONDARY }).lines(1)))
+                                .child(text(song.artist_names(), font(11.5, TEXT_TERTIARY).lines(1)))
+                                .child_opt(fail_reason.filter(|r| !r.trim().is_empty()).map(|r| text(r.to_string(), font(11.0, Color::hex(0xff8a80)).lines(1)))))
+                            .child(text(status_label, font(11.5, status_color)).no_shrink())
+                            .child_if(show_retry, || button(ui, retry_one, "Retry"))
+                            .child_if(show_remove, || {
+                                row()
+                                    .id(cancel_one)
+                                    .size(26.0, 26.0)
+                                    .no_shrink()
+                                    .radius(13.0)
+                                    .center()
+                                    .bg(Color::WHITE.with_alpha(0.06 + 0.10 * cancel_lit))
+                                    .child(icon("close", 11.0, TEXT_SECONDARY.lerp(Color::hex(0xff8a80), cancel_lit)))
+                            }),
+                    )
+                    .child_opt(progress_frac.map(|frac| {
+                        div()
+                            .w_full()
+                            .h(3.0)
+                            .bg(Color::WHITE.with_alpha(0.10))
+                            .child_if(frac > 0.005, || div().w_pct(frac).h_full().bg(ACCENT))
+                    })),
             );
         }
         card = card.child(track_list);

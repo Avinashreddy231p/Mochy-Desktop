@@ -790,10 +790,13 @@ impl Shell {
                     if let Ok(col_data) = &result {
                         if settings_prefs::animated_covers_enabled(&self.settings) {
                             let key = format!("{:?}", id);
-                            let is_album = matches!(id, CollectionId::Album(_));
-                            let first = col_data.songs.first().cloned();
-                            let hq = settings_prefs::canvas_high_quality(&self.settings);
-                            self.backend.collection_canvas(key, col_data.title.clone(), col_data.subtitle.clone(), is_album, first, hq);
+                            let same_canvas = self.col_canvas.as_ref().is_some_and(|c| c.song_id() == key);
+                            if !same_canvas {
+                                let is_album = matches!(id, CollectionId::Album(_));
+                                let first = col_data.songs.first().cloned();
+                                let hq = settings_prefs::canvas_high_quality(&self.settings);
+                                self.backend.collection_canvas(key, col_data.title.clone(), col_data.subtitle.clone(), is_album, first, hq);
+                            }
                         }
                     }
                     page.loaded = Some(result);
@@ -820,6 +823,7 @@ impl Shell {
                 let was_canvas = settings_prefs::animated_covers_enabled(&self.settings);
                 let was_hq = settings_prefs::canvas_high_quality(&self.settings);
                 self.settings = s.clone();
+                settings_prefs::sync_artist_separators(&self.settings);
                 self.settings_loaded = true;
                 self.settings_ui.devices.device_name_synced = false;
                 self.onboarding.sync_profile_from_settings(&s);
@@ -937,6 +941,10 @@ impl Shell {
                             });
                         if is_local {
                             self.backend.collection(CollectionId::Playlist(pid.clone()));
+                        }
+                        // mark Full Stats stale so open analytics stay in sync with new plays/likes/skips
+                        if self.playlist_ui.full_stats {
+                            self.playlist_ui.analytics = None;
                         }
                     }
                     self.maybe_auto_launch_onboarding();
@@ -1311,7 +1319,6 @@ impl Shell {
         if let CollectionId::Playlist(pid) = &opened.id {
             self.backend.record_playlist_visit(pid.clone());
         }
-        self.playlist_ui.visit_recorded_for.clear();
         self.backend.collection(opened.id.clone());
         self.closing_route = None;
         self.route_from = from;
@@ -1320,19 +1327,25 @@ impl Shell {
 
     // an artist's page over whatever tab is showing, and an album page open on top of it goes away first
     pub(crate) fn open_artist(&mut self, id: String, name: String, from: Option<Rect>) {
-        if id.trim().is_empty() {
-            self.toast("This artist doesn't have a page on YouTube Music.".into());
-            return;
-        }
+        let name_trimmed = name.trim();
+        let target_id = if id.trim().is_empty() {
+            if name_trimmed.is_empty() {
+                self.toast("This artist doesn't have a page on YouTube Music.".into());
+                return;
+            }
+            format!("lookup:{name_trimmed}")
+        } else {
+            id
+        };
         self.close_route();
         self.full_open = false;
-        self.backend.artist(&id);
-        if !name.trim().is_empty() {
-            self.backend.artist_editorial(&id, &name);
+        self.backend.artist(&target_id);
+        if !name_trimmed.is_empty() {
+            self.backend.artist_editorial(&target_id, name_trimmed);
         }
         self.closing_artist = None;
         self.artist_from = from;
-        self.artist = Some(ArtistView::new(id, name));
+        self.artist = Some(ArtistView::new(target_id, name));
     }
 
     pub(crate) fn close_artist(&mut self) {
@@ -1361,7 +1374,6 @@ impl Shell {
     }
 
     pub fn close_route(&mut self) {
-        self.playlist_ui.visit_recorded_for.clear();
         if let Some(page) = self.route.take() {
             self.closing_route = Some(page);
         }
@@ -1780,11 +1792,19 @@ impl Shell {
             self.show_stats();
         }
         if ui.clicked(id("rail-liked")) {
-            self.tab = Tab::Library;
-            self.close_route();
-            self.close_artist();
-            self.library.close_picker();
-            let _ = self.library.handle(LibraryAction::Filter(2), &self.backend);
+            let cover = self
+                .library
+                .snapshot()
+                .and_then(|s| s.liked_songs.first().map(|song| song.thumbnail.clone()))
+                .filter(|u| !u.is_empty());
+            self.open(
+                Opened {
+                    id: CollectionId::Playlist(crate::backend::LOCAL_LIKED_ID.to_string()),
+                    title: "Liked songs".into(),
+                    cover,
+                },
+                ui.rect(id("rail-liked")),
+            );
         }
         if ui.clicked(id("rail-new")) {
             playlist_form::open_new(self, Vec::new());
@@ -1936,9 +1956,9 @@ impl Shell {
         let dur = if !anim {
             0.0
         } else if self.route.is_some() {
-            0.54
+            0.62
         } else {
-            0.40
+            0.42
         };
         let route_open = self.route_progress.unwrap_or_else(|| ui.flag(id("route-open"), self.route.is_some(), dur));
         if route_open <= 0.001 {
@@ -1946,39 +1966,84 @@ impl Shell {
         }
         let has_route_layer = route_open > 0.001 && (self.route.is_some() || self.closing_route.is_some());
 
-        // draw the underlying tab whenever no collection page covers it (or while the card morph is mid-flight)
+        // smooth liquid ease-out-expo curve for silky deceleration
+        let liquid = if route_open >= 0.999 {
+            1.0
+        } else if route_open <= 0.001 {
+            0.0
+        } else {
+            1.0 - (2.0_f32).powf(-9.0 * route_open)
+        };
+
+        // draw the underlying tab cleanly at 1:1 (no heavy full-page GPU scaling!) with a soft dim scrim
+        let is_pl = self.route.as_ref().or(self.closing_route.as_ref())
+            .is_some_and(|p| matches!(&p.opened.id, CollectionId::Playlist(_)));
         if !has_route_layer || route_open < 0.999 {
             let under_moving = has_route_layer && route_open < 0.999;
-            if under_moving {
-                let s = 1.0 - 0.024 * route_open;
+            if under_moving && !is_pl {
+                let s = 1.0 - 0.020 * liquid;
                 scene.push_transform(s, (main.x + main.w * 0.5, main.y + main.h * 0.5), (0.0, 0.0));
             }
             self.base_page(ui, scene, text, main, content_x, m, time);
             if under_moving {
-                scene.pop_transform();
-                scene.fill(main, 0.0, Color::BLACK.with_alpha(0.55 * route_open));
+                if !is_pl {
+                    scene.pop_transform();
+                }
+                scene.fill(main, 0.0, Color::BLACK.with_alpha(0.64 * liquid));
             }
         }
 
         if has_route_layer {
             let moving = route_open < 0.999;
-            if moving {
-                let fallback = Rect::new(main.x + main.w * 0.5 - 90.0, main.y + main.h * 0.5 - 90.0, 180.0, 180.0);
-                let from = self.route_from.unwrap_or(fallback);
-                let lerp = |a: f32, b: f32| a + (b - a) * route_open;
-                let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
-                let radius = 16.0 * (1.0 - route_open) + 28.0 * (std::f32::consts::PI * route_open).sin();
-                let scale = (rect.w / main.w.max(1.0)).max(rect.h / main.h.max(1.0));
-                let offset = (rect.x + (rect.w - main.w * scale) * 0.5, rect.y + (rect.h - main.h * scale) * 0.5);
-                scene.push_clip(rect, radius);
-                scene.push_transform(scale, (0.0, 0.0), offset);
-                scene.push_opacity((route_open * 2.8).min(1.0));
-            }
-            self.collection_page(ui, scene, text, main, content_x, m);
-            if moving {
-                scene.pop_opacity();
-                scene.pop_transform();
-                scene.pop_clip();
+            if is_pl {
+                // Liquid-glass expanding container morph with opaque BG fill (prevents underlying text bleed-through!)
+                if moving {
+                    let rail_fallback = Rect::new(main.x + 12.0, main.y + main.h * 0.38, 120.0, 120.0);
+                    let from = self.route_from.unwrap_or(rail_fallback);
+                    let lerp = |a: f32, b: f32| a + (b - a) * liquid;
+                    let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
+                    let radius = 26.0 * (1.0 - liquid) + 14.0 * (std::f32::consts::PI * route_open).sin();
+                    let inner_scale = 0.96 + 0.04 * liquid;
+                    let cx = main.x + main.w * 0.5;
+                    let cy = main.y + main.h * 0.5;
+
+                    scene.fill(rect, radius, SURFACE);
+                    scene.push_clip(rect, radius);
+                    scene.push_transform(inner_scale, (cx, cy), (0.0, 8.0 * (1.0 - liquid)));
+                    scene.push_opacity((liquid * 1.35).min(1.0));
+                }
+                self.collection_page(ui, scene, text, main, content_x, m, liquid);
+                if moving {
+                    scene.pop_opacity();
+                    scene.pop_transform();
+                    scene.pop_clip();
+                    // crisp liquid specular highlight stroke fading cleanly as the card settles
+                    let rail_fallback = Rect::new(main.x + 12.0, main.y + main.h * 0.38, 120.0, 120.0);
+                    let from = self.route_from.unwrap_or(rail_fallback);
+                    let lerp = |a: f32, b: f32| a + (b - a) * liquid;
+                    let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
+                    let radius = 26.0 * (1.0 - liquid) + 14.0 * (std::f32::consts::PI * route_open).sin();
+                    scene.stroke(rect, radius, 1.5, Color::WHITE.with_alpha(0.28 * (1.0 - route_open)));
+                }
+            } else {
+                if moving {
+                    let fallback = Rect::new(main.x + main.w * 0.5 - 90.0, main.y + main.h * 0.5 - 90.0, 180.0, 180.0);
+                    let from = self.route_from.unwrap_or(fallback);
+                    let lerp = |a: f32, b: f32| a + (b - a) * route_open;
+                    let rect = Rect::new(lerp(from.x, main.x), lerp(from.y, main.y), lerp(from.w, main.w), lerp(from.h, main.h));
+                    let radius = 16.0 * (1.0 - route_open) + 20.0 * (std::f32::consts::PI * route_open).sin();
+                    let scale = (rect.w / main.w.max(1.0)).max(rect.h / main.h.max(1.0));
+                    let offset = (rect.x + (rect.w - main.w * scale) * 0.5, rect.y + (rect.h - main.h * scale) * 0.5);
+                    scene.push_clip(rect, radius);
+                    scene.push_transform(scale, (0.0, 0.0), offset);
+                    scene.push_opacity((route_open * 2.8).min(1.0));
+                }
+                self.collection_page(ui, scene, text, main, content_x, m, route_open);
+                if moving {
+                    scene.pop_opacity();
+                    scene.pop_transform();
+                    scene.pop_clip();
+                }
             }
         }
 
@@ -2165,6 +2230,7 @@ impl Shell {
                     }
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
+                    LibraryAction::ImportPlaylist => self.backend.import_playlist(),
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);
@@ -2293,7 +2359,7 @@ impl Shell {
     }
 
     // an album or playlist page with a subtle theme wash at the top and a full-width track table
-    fn collection_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics) {
+    fn collection_page(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, content_x: f32, m: &Metrics, route_open: f32) {
         let scale = scene.scale();
         let is_closing = self.route.is_none();
         let Some(mut page) = (if is_closing { self.closing_route.take() } else { self.route.take() }) else { return };
@@ -2319,7 +2385,7 @@ impl Shell {
                 && !self.playlist_ui.full_stats;
             let count = page.songs().len();
             let drag = if can_drag && count > 0 {
-                let d = ui.reorder(id("pl-rows"), count, self.playlist_ui.active_stride(), |i| id_at("collection-grip", i));
+                let d = ui.reorder(self.playlist_ui.active_list_id(), count, self.playlist_ui.active_stride(), |i| id_at("collection-grip", i));
                 if let (Some((from, to, _)), Some(Ok(col_data)), CollectionId::Playlist(pid)) = (d.dropped, page.loaded.as_mut(), &page.opened.id) {
                     let song_id = col_data.songs[from].id.clone();
                     let onto = col_data.songs[to].id.clone();
@@ -2333,10 +2399,16 @@ impl Shell {
             };
             let snap = self.library.snapshot();
             let downloaded_ids = self.backend.downloads.ready_ids();
+            let active_download_ids: HashSet<String> = self.backend.downloads.active_ids().into_iter().collect();
             let profile_name = self.settings.profile_name.as_str();
+            let dl_total = page.songs().len();
+            let dl_done = page.songs().iter().filter(|s| downloaded_ids.contains(&s.id)).count();
+            let dl_active = page.songs().iter().any(|s| active_download_ids.contains(&s.id));
+            let dl_pct = if dl_total > 0 { (dl_done as f32 / dl_total as f32).clamp(0.0, 1.0) } else { 0.0 };
+            let motion = playlist::PlaylistMotion::from_progress(route_open);
             let action = {
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                playlist::backdrop(scene, &mut covers, page.cover(), main, theme);
+                playlist::backdrop(scene, &mut covers, page.cover(), main, theme, motion);
                 let (view, action) = playlist::view(
                     &mut self.playlist_ui,
                     ui,
@@ -2350,11 +2422,29 @@ impl Shell {
                     snap,
                     &self.liked_ids,
                     &downloaded_ids,
+                    &active_download_ids,
                     playing_id.as_deref(),
                     sounding,
                     &drag,
+                    motion,
                 );
                 ui.render(scene, text, view, main);
+                // draw crisp real-time circular progress ring over the Download button while active
+                if dl_active {
+                    if let Some(r) = ui.rect(id("pl-download")) {
+                        let cx = r.x + r.w * 0.5;
+                        let cy = r.y + r.h * 0.5;
+                        let radius = r.w.min(r.h) * 0.5 - 1.5;
+                        let steps = 40usize;
+                        let filled = (dl_pct * steps as f32).round() as usize;
+                        for k in 0..steps {
+                            let angle = -std::f32::consts::FRAC_PI_2 + (k as f32 / steps as f32) * std::f32::consts::TAU;
+                            let dot = if k < filled { 1.7 } else { 1.1 };
+                            let col = if k < filled { crate::theme::ACCENT } else { Color::WHITE.with_alpha(0.18) };
+                            scene.fill(Rect::new(cx + radius * angle.cos() - dot, cy + radius * angle.sin() - dot, dot * 2.0, dot * 2.0), dot, col);
+                        }
+                    }
+                }
                 action
             };
             let reload = page.opened.id.clone();
@@ -2387,6 +2477,10 @@ impl Shell {
                     self.set_shuffle(true);
                 }
                 PlaylistAction::Edit(pid) => playlist_form::open_edit(self, &pid),
+                PlaylistAction::OpenProfile => self.open_settings(Some("profiles"), None),
+                PlaylistAction::OpenDownloads => {
+                    self.show_downloads();
+                }
                 PlaylistAction::Download => {
                     if let (CollectionId::Playlist(id), Some(Ok(collection))) = (reload, self.route.as_ref().and_then(|p| p.loaded.as_ref())) {
                         self.backend.download_playlist(crate::downloads::DownloadPlaylist {
@@ -2457,14 +2551,7 @@ impl Shell {
                     }
                 }
                 PlaylistAction::UndoRemove(playlist_id, name, songs) => {
-                    self.backend.playlist(PlaylistEdit::AddAll { songs, playlist_id, name });
-                    self.toast("Restored removed tracks.".into());
-                }
-                PlaylistAction::Export(title, songs, format) => {
-                    self.backend.export_playlist(title, songs, format);
-                }
-                PlaylistAction::RecordVisit(pid) => {
-                    self.backend.record_playlist_visit(pid);
+                    self.backend.playlist(PlaylistEdit::Restore { songs, playlist_id, name });
                 }
                 PlaylistAction::AddSongsToPlaylist(songs, playlist_id, name) => {
                     self.backend.playlist(PlaylistEdit::AddAll { songs, playlist_id, name });

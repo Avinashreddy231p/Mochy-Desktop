@@ -127,13 +127,20 @@ pub struct SongAbout {
 impl SongAbout {
     // instant baseline before any network lookup answers, using what the song item already knows
     pub fn initial(song: &SongItem) -> Self {
+        let seps = crate::local::artist_separators();
+        let expanded = crate::local::expand_artist_refs(&song.artists, &seps);
         let avatars = AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         let guard = avatars.lock().ok();
-        let artists: Vec<AboutArtist> = song
-            .artists
+        let artists: Vec<AboutArtist> = expanded
             .iter()
             .map(|a| {
-                let cached = a.id.as_ref().and_then(|id| guard.as_ref().and_then(|m| m.get(id).cloned()));
+                let name_key = format!("name:{}", a.name.trim().to_lowercase());
+                let cached = guard.as_ref().and_then(|m| {
+                    a.id.as_ref()
+                        .filter(|id| !id.trim().is_empty())
+                        .and_then(|id| m.get(id).cloned())
+                        .or_else(|| m.get(&name_key).cloned())
+                });
                 AboutArtist { id: a.id.clone(), name: a.name.clone(), image_url: cached }
             })
             .collect();
@@ -468,44 +475,99 @@ pub async fn load(innertube: &InnerTube, song: &SongItem, on_update: impl Fn(Son
     };
 
     let avatars_fut = async {
-        let ids: Vec<(String, String)> = song
-            .artists
-            .iter()
-            .filter_map(|a| Some((a.id.clone()?, a.name.clone())))
-            .filter(|(id, _)| !id.is_empty())
-            .collect();
-        if ids.is_empty() {
+        let seps = crate::local::artist_separators();
+        let expanded = crate::local::expand_artist_refs(&song.artists, &seps);
+        if expanded.is_empty() {
             return;
         }
-        let mut fetched: Vec<(String, String)> = Vec::new();
-        for (aid, _name) in &ids {
+        // (original_id, name, resolved_id, url)
+        let mut fetched: Vec<(Option<String>, String, Option<String>, String)> = Vec::new();
+        for artist in &expanded {
+            let aid = artist.id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let name = artist.name.trim();
+            if aid.is_none() && name.is_empty() {
+                continue;
+            }
+            let name_key = format!("name:{}", name.to_lowercase());
             let cached = AVATAR_CACHE
                 .get_or_init(|| Mutex::new(HashMap::new()))
                 .lock()
                 .ok()
-                .and_then(|m| m.get(aid).cloned());
+                .and_then(|m| {
+                    aid.and_then(|id| m.get(id).cloned())
+                        .or_else(|| if !name.is_empty() { m.get(&name_key).cloned() } else { None })
+                });
             if let Some(url) = cached {
-                fetched.push((aid.clone(), url));
+                fetched.push((aid.map(str::to_string), name.to_string(), aid.map(str::to_string), url));
                 continue;
             }
-            if let Ok(page) = innertube.artist(aid).await {
-                if let Some(url) = page.artist.thumbnail.filter(|u| !u.is_empty()) {
-                    if let Ok(mut m) = AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-                        if m.len() >= 256 {
-                            m.clear();
-                        }
-                        m.insert(aid.clone(), url.clone());
+            let mut found_url: Option<String> = None;
+            let mut resolved_id: Option<String> = aid.map(str::to_string);
+            if let Some(id) = aid {
+                if let Ok(page) = innertube.artist(id).await {
+                    if let Some(url) = page.artist.thumbnail.filter(|u| !u.is_empty()) {
+                        found_url = Some(url);
                     }
-                    fetched.push((aid.clone(), url));
                 }
+            }
+            if found_url.is_none() && !name.is_empty() {
+                if let Ok(res) = innertube.search(name, "artists").await {
+                    let needle = name.to_lowercase();
+                    let mut fallback: Option<(Option<String>, String)> = None;
+                    for item in res.items {
+                        if let crate::youtube::models::YTItem::Artist(a) = item {
+                            let thumb = a.thumbnail.filter(|u| !u.is_empty());
+                            let id_opt = (!a.id.trim().is_empty()).then_some(a.id);
+                            if let Some(url) = thumb {
+                                if a.title.trim().to_lowercase() == needle {
+                                    resolved_id = resolved_id.or(id_opt);
+                                    found_url = Some(url);
+                                    break;
+                                }
+                                if fallback.is_none() {
+                                    fallback = Some((id_opt, url));
+                                }
+                            }
+                        }
+                    }
+                    if found_url.is_none() {
+                        if let Some((id_opt, url)) = fallback {
+                            resolved_id = resolved_id.or(id_opt);
+                            found_url = Some(url);
+                        }
+                    }
+                }
+            }
+            if let Some(url) = found_url {
+                if let Ok(mut m) = AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+                    if m.len() >= 256 {
+                        m.clear();
+                    }
+                    if let Some(ref id) = resolved_id {
+                        m.insert(id.clone(), url.clone());
+                    }
+                    if !name.is_empty() {
+                        m.insert(name_key, url.clone());
+                    }
+                }
+                fetched.push((aid.map(str::to_string), name.to_string(), resolved_id, url));
             }
         }
         if !fetched.is_empty() {
             publish(&|a| {
                 for artist in &mut a.artists {
-                    if let Some(id) = artist.id.as_deref() {
-                        if let Some((_, url)) = fetched.iter().find(|(fid, _)| fid == id) {
-                            artist.image_url = Some(url.clone());
+                    let hit = fetched.iter().find(|(oid, name, _, _)| {
+                        match (oid.as_deref(), artist.id.as_deref()) {
+                            (Some(o), Some(cur)) if !o.is_empty() && !cur.is_empty() => o == cur,
+                            _ => !name.is_empty() && name.eq_ignore_ascii_case(artist.name.trim()),
+                        }
+                    });
+                    if let Some((_, _, resolved_id, url)) = hit {
+                        artist.image_url = Some(url.clone());
+                        if artist.id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                            if let Some(id) = resolved_id {
+                                artist.id = Some(id.clone());
+                            }
                         }
                     }
                 }
