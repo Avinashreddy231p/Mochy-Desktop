@@ -7,10 +7,10 @@ use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Num, States, Style, Ui};
 
-const NAV_IDS: [&str; 5] = ["nav-home", "nav-library", "nav-local", "nav-downloads", "nav-search"];
+const NAV_IDS: [&str; 6] = ["nav-home", "nav-library", "nav-local", "nav-downloads", "nav-stats", "nav-search"];
 
 // what the rail and the corner hold when a look doesn't say
-const RAIL_PIECES: &str = "home library search local downloads / playlists / settings profile";
+const RAIL_PIECES: &str = "home library search local downloads stats / playlists / settings profile";
 const CORNER_PIECES: &str = "mark toggle";
 
 pub(super) fn dragged_destination(shell: &Shell, ui: &Ui) -> Option<Id> {
@@ -37,13 +37,14 @@ fn page_of(piece: &str) -> Option<(Tab, &'static str, &'static str, [&'static st
         "search" => (Tab::Search, "nav-search", "Search", ["search", "searchFilled"]),
         "local" => (Tab::Local, "nav-local", "Local", ["folder", "folderFilled"]),
         "downloads" => (Tab::Downloads, "nav-downloads", "Downloads", ["download", "download"]),
+        "stats" => (Tab::Stats, "nav-stats", "Stats", ["chart", "chart"]),
         _ => return None,
     })
 }
 
 // the glyph of the page that's open, for the bar's own way to the pages
 pub(super) fn page_glyph(tab: Tab) -> &'static str {
-    ["home", "library", "search", "local", "downloads"].iter().filter_map(|piece| page_of(piece)).find(|page| page.0 == tab).map_or("home", |page| page.3[1])
+    ["home", "library", "search", "local", "downloads", "stats"].iter().filter_map(|piece| page_of(piece)).find(|page| page.0 == tab).map_or("home", |page| page.3[1])
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, places: &Places) {
@@ -73,7 +74,7 @@ fn build<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, style: &Style, rect: Re
         rail = rail.bg(Color::TRANSPARENT).child(paint(move |p, rect| glass(p.scene, rect)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
     }
     // the open page's item as it was drawn last frame, for looks with a shader of their own behind it
-    let selected = NAV_IDS.into_iter().map(id).zip([Tab::Home, Tab::Library, Tab::Local, Tab::Downloads, Tab::Search]).find(|(_, tab)| *tab == shell.tab);
+    let selected = NAV_IDS.into_iter().map(id).zip([Tab::Home, Tab::Library, Tab::Local, Tab::Downloads, Tab::Stats, Tab::Search]).find(|(_, tab)| *tab == shell.tab);
     if let Some(item) = selected.and_then(|(me, _)| ui.rect(me)) {
         rail = rail.child_opt(shell.theme.bar(item.translate(-rect.x, -rect.y)));
     }

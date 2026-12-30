@@ -88,7 +88,7 @@ rail {
     opacity: 0;
     transform: translateX(-28px);
     transition: opacity 0.34s ease, transform 0.46s smooth;
-    content: "home library search local downloads / playlists / toggle profile";
+    content: "home library search local downloads stats / playlists / toggle profile";
 }
 app:open rail { opacity: 1; transform: translateX(0px) }
 

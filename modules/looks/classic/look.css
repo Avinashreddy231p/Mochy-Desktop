@@ -23,7 +23,7 @@ rail {
     box-shadow: 0px 14px 36px rgba(0, 0, 0, 0.42);
     transform: translate(-10px, -6px) scale(0.94);
     transition: opacity 0.4s smooth, transform 0.5s smooth;
-    content: "home library search local downloads / playlists / settings profile";
+    content: "home library search local downloads stats / playlists / settings profile";
 }
 app.other rail { top: 8px }
 app:open rail { transform: translate(0px, 0px) scale(1) }

@@ -50,7 +50,7 @@ rail, app:open rail {
     opacity: 1;
     transform: none;
     transition: width 0.24s smooth;
-    content: "mark toggle / home search library local downloads / playlists / settings profile";
+    content: "mark toggle / home search library local downloads stats / playlists / settings profile";
 }
 app:open rail { width: 216px }
 app.mac rail { padding-top: 50px }
