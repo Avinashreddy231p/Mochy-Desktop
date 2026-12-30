@@ -869,7 +869,7 @@ impl Backend {
                                         }
                                         if result.is_none() {
                                             for module in &sources {
-                                                if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
+                                                if let Ok(found) = modules::find_stream(&innertube.http, module, &track_of(&song)).await {
                                                     if library.get_settings().await.prefs.pointer("/advanced/showStreamSourceToast").and_then(Value::as_bool) == Some(true) {
                                                         let _ = outgoing.send(Reply::Toast(format!("Playing from {}.", found.module)));
                                                     }
@@ -1907,11 +1907,13 @@ impl Backend {
                                 Request::Modules => Some(Reply::Modules(mods.read().await.clone())),
                                 Request::ModuleCatalog => Some(Reply::ModuleCatalog(modules::catalog(&innertube.http).await)),
                                 Request::ModuleAdd(link) => match modules::fetch(&innertube.http, &library.data_dir(), &link).await {
-                                    Ok(module) => {
+                                    Ok(added) => {
                                         let mut list = mods.write().await;
-                                        let name = module.name.clone();
-                                        install_module(&library.data_dir(), &mut list, module)?;
-                                        let _ = outgoing.send(Reply::Toast(format!("Added {name}.")));
+                                        let names: Vec<String> = added.iter().map(|m| m.name.clone()).collect();
+                                        for module in added {
+                                            install_module(&library.data_dir(), &mut list, module)?;
+                                        }
+                                        let _ = outgoing.send(Reply::Toast(format!("Added {}.", names.join(", "))));
                                         Some(Reply::Modules(list.clone()))
                                     }
                                     Err(message) => Some(Reply::Toast(message)),
@@ -1924,11 +1926,13 @@ impl Backend {
                                             .await
                                             .unwrap_or_else(|_| Err("Couldn't read that module.".into()));
                                         match res {
-                                            Ok(module) => {
+                                            Ok(added) => {
                                                 let mut list = mods.write().await;
-                                                let name = module.name.clone();
-                                                install_module(&library.data_dir(), &mut list, module)?;
-                                                let _ = outgoing.send(Reply::Toast(format!("Added {name}.")));
+                                                let names: Vec<String> = added.iter().map(|m| m.name.clone()).collect();
+                                                for module in added {
+                                                    install_module(&library.data_dir(), &mut list, module)?;
+                                                }
+                                                let _ = outgoing.send(Reply::Toast(format!("Added {}.", names.join(", "))));
                                                 Some(Reply::Modules(list.clone()))
                                             }
                                             Err(message) => Some(Reply::Toast(message)),
@@ -3975,7 +3979,7 @@ async fn save_download(innertube: &InnerTube, downloads: &Downloads, monochrome:
         if song.source.is_none() {
             let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
             for module in &sources {
-                if let Some(found) = modules::find_stream(&innertube.http, module, &track_of(song)).await {
+                if let Ok(found) = modules::find_stream(&innertube.http, module, &track_of(song)).await {
                     let info = module_stream_info(&found);
                     let meta = StreamMeta {
                         provider: found.module.clone(),
