@@ -13,7 +13,7 @@ use std::time::Duration;
 const ASK_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub fn is_native(id: &str) -> bool {
-    matches!(id, jiosaavn::ID | navidrome::ID)
+    matches!(id, jiosaavn::ID | navidrome::ID | super::built_in::MONOCHROME)
 }
 
 // the same recording at this source, or why it can't be played from there
@@ -36,6 +36,7 @@ pub async fn check(http: &reqwest::Client, module: &Module) -> Result<String, St
     match module.id.as_str() {
         jiosaavn::ID => jiosaavn::check(http).await,
         navidrome::ID => navidrome::check(http, module).await,
+        super::built_in::MONOCHROME => Ok("Monochrome is enabled. Use Test servers on this page to check reachability.".into()),
         _ => Err("There's nothing to check here.".into()),
     }
 }

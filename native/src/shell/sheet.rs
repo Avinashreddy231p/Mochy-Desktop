@@ -903,8 +903,20 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
             let details_h = details_ph.min(max_h);
             let menu_y = if rise > 0.0 { group_rect.bottom() - menu_h } else { group_rect.y };
             let details_y = if rise > 0.0 { group_rect.bottom() - details_h } else { group_rect.y };
-            let mrect = Rect::new(group_rect.x, menu_y, menu_w, menu_h);
-            let drect = Rect::new(group_rect.x + menu_w + gap, details_y, details_w, details_h);
+            let details_first = anchor == id("fp-more");
+            let (mrect, drect) = if details_first {
+                // Now Playing More: Song Details on the left, actions menu on the right
+                (
+                    Rect::new(group_rect.x + details_w + gap, menu_y, menu_w, menu_h),
+                    Rect::new(group_rect.x, details_y, details_w, details_h),
+                )
+            } else {
+                // Everywhere else: actions menu on the left, Song Details on the right
+                (
+                    Rect::new(group_rect.x, menu_y, menu_w, menu_h),
+                    Rect::new(group_rect.x + menu_w + gap, details_y, details_w, details_h),
+                )
+            };
             let m_inner = col()
                 .scroll_y(id("sheet-menu-scroll"))
                 .w_full()

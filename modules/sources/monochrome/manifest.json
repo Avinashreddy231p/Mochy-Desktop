@@ -4,5 +4,8 @@
   "version": "1.0",
   "author": "Mochy",
   "description": "Plays lossless FLAC and high-quality audio from Monochrome servers, with automatic fallback.",
-  "resources": ["stream"]
+  "resources": ["stream"],
+  "settings": [
+    { "key": "quality", "label": "Quality", "type": "select", "default": "lossless", "options": ["lossless", "high", "low"] }
+  ]
 }

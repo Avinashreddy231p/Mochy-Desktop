@@ -915,7 +915,7 @@ impl Backend {
                                     Some(Reply::Stream { song_id, handoff, result })
                                 }
                                 Request::PlayFrom { song, module, high_quality } => {
-                                    let result = play_from(&innertube, &module, &song, high_quality).await;
+                                    let result = play_from(&innertube, &monochrome, &outgoing, &module, &song, high_quality).await;
                                     if let (Ok(_), Ok(mut picks)) = (&result, picks.lock()) {
                                         picks.insert(song.id.clone(), module.id.clone());
                                     }
@@ -4306,9 +4306,28 @@ async fn module_stream(innertube: &Arc<InnerTube>, library: &Library, outgoing: 
 }
 
 // one source and nobody else
-async fn play_from(innertube: &Arc<InnerTube>, module: &Module, song: &SongItem, high_quality: bool) -> Result<Playable, String> {
+async fn play_from(innertube: &Arc<InnerTube>, monochrome: &Arc<MonochromeClient>, outgoing: &mpsc::Sender<Reply>, module: &Module, song: &SongItem, high_quality: bool) -> Result<Playable, String> {
     if module.id == modules::built_in::YOUTUBE_MUSIC {
         return start_stream(innertube, &song.id, high_quality).await;
+    }
+    if module.id == modules::built_in::MONOCHROME {
+        let quality = match module.settings.iter().find(|s| s.key == "quality").map(|s| module.value(s)).as_deref() {
+            Some("high") => monochrome::Quality::High,
+            Some("low") => monochrome::Quality::Low,
+            _ => monochrome.stream_quality(),
+        };
+        let resolved = resolve_monochrome_with_retries(
+            &innertube.http,
+            monochrome,
+            &monochrome_query(song),
+            quality,
+            monochrome.stream_attempts(),
+            outgoing,
+            "Switching",
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(start_monochrome_stream(innertube, &song.id, resolved));
     }
     let found = Names { any_length: true, ..Names::default() }.find(innertube, module, song).await?;
     Ok(start_module_stream(innertube, &song.id, found))
