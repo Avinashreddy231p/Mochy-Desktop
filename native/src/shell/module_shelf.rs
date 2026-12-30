@@ -58,6 +58,7 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, shelf: Shelf) -> El<'a>
         .child(back(ui, leave))
         .child(col().w_full().gap(6.0).child(title(shelf_name(shelf))).child(note(about)))
         .child_opt((count > 1).then(|| sort_chips(shell, ui)))
+        .child_opt((shelf == Shelf::Sources).then(|| super::settings_modules::monochrome_card(shell, ui)))
         .child(rows)
         .child(adder(shell, ui))
 }

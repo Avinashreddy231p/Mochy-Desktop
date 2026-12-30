@@ -1512,8 +1512,8 @@ fn mini_src_menu<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
         .child(text_raw("Stream options".to_string(), bold(11.0, *TEXT_SECONDARY).lines(1)))
         .child(q_action_btn(ui, id("mini-src-close"), "winClose", Color::WHITE.with_alpha(0.75)));
 
-    let mono_on = true;
-    let cur_mq = mochy_core::monochrome::Quality::Lossless;
+    let mono_on = shell.modules.mono_enabled();
+    let cur_mq = shell.modules.mono_stream_quality();
     let cur_aq = shell.settings.audio_quality.as_str();
 
     // Monochrome section with Lossless / High / Low inside

@@ -878,8 +878,8 @@ impl Shell {
                 self.modules.go(settings_modules::Page::Module(id));
                 self.cheer("Your own copy is on. Change its stylesheet and Mochy follows every time you save.".into());
             }
-            Reply::MonochromeStatus(_status) => {
-                // Monochrome status accepted; built-in module UI moved to v2.0.0 shelf.
+            Reply::MonochromeStatus(status) => {
+                self.modules.accept_monochrome(status);
             }
             Reply::McpStatus(status) => {
                 self.mcp_status = status;

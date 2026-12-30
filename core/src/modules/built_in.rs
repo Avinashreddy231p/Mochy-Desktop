@@ -3,7 +3,7 @@
 use super::{sources, Module};
 use serde_json::Value;
 
-pub const DEFAULT_LOOK: &str = "look.mochy";
+pub const DEFAULT_LOOK: &str = "look-bento";
 pub const YOUTUBE_MUSIC: &str = "source.youtube-music";
 
 struct BuiltIn {
@@ -19,7 +19,8 @@ macro_rules! files {
 }
 
 const BUILT_IN: &[BuiltIn] = &[
-    BuiltIn { id: DEFAULT_LOOK, enabled: true, files: files!("looks/mochy": "manifest.json", "look.css") },
+    BuiltIn { id: DEFAULT_LOOK, enabled: true, files: files!("looks/bento": "manifest.json", "look.css") },
+    BuiltIn { id: "look.mochy", enabled: false, files: files!("looks/mochy": "manifest.json", "look.css") },
     BuiltIn { id: "look.classic", enabled: false, files: files!("looks/classic": "manifest.json", "look.css") },
     BuiltIn { id: "source.jiosaavn", enabled: false, files: files!("sources/jiosaavn": "manifest.json") },
     BuiltIn { id: "source.navidrome", enabled: false, files: files!("sources/navidrome": "manifest.json", "icon.svg") },
