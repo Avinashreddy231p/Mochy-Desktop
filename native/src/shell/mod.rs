@@ -54,6 +54,7 @@ mod steer;
 mod rail;
 mod toast;
 mod transition_picture;
+mod video_menu;
 #[cfg(any(target_os = "linux", windows))]
 mod tray_bridge;
 mod update;
@@ -1713,7 +1714,13 @@ impl Shell {
 
     // back buttons go on after the frosted strip, which would otherwise blur them away
     fn back_buttons(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, main: Rect, page: Frame) {
-        let open = self.route.is_some().then_some("collection-back").or(self.artist.is_some().then_some("artist-back"));
+        let route_has_own_back = self
+            .route
+            .as_ref()
+            .is_some_and(|p| matches!(&p.opened.id, CollectionId::Album(_) | CollectionId::Playlist(_)));
+        let open = (self.route.is_some() && !route_has_own_back)
+            .then_some("collection-back")
+            .or(self.artist.is_some().then_some("artist-back"));
         if let Some(me) = open {
             let back = crate::pages::back_button(ui, me, page.back);
             // the outermost box always fills its room, so the button needs one around it

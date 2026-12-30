@@ -94,6 +94,7 @@ pub(super) enum Page {
     Speed,
     Translation,
     PlayFrom,
+    VideoOptions,
     // the app's own pages, for looks whose rail is away
     Pages,
 }
@@ -166,7 +167,7 @@ impl SheetState {
         match self.page {
             Page::AboutSource => self.page = Page::AboutSong,
             Page::AboutSong | Page::StreamInfo => self.page = Page::SongDetails,
-            Page::SongDetails | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation | Page::PlayFrom if self.return_to_actions => self.page = Page::Actions,
+            Page::SongDetails | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation | Page::PlayFrom | Page::VideoOptions if self.return_to_actions => self.page = Page::Actions,
             Page::Playlists | Page::Delete => self.page = Page::Actions,
             _ => self.open = false,
         }
@@ -476,6 +477,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         Page::SleepTimer => super::sleep_timer::clicks(shell, ui),
         Page::Output => super::play_on::clicks(shell, ui),
         Page::PlayFrom => super::play_from::clicks(shell, ui),
+        Page::VideoOptions => super::video_menu::clicks(shell, ui),
         Page::Repeat | Page::Speed | Page::Translation => playback_option_clicks(shell, ui),
     }
 }
@@ -495,6 +497,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         Act::Speed => Some(Page::Speed),
         Act::Translation => Some(Page::Translation),
         Act::PlayFrom => Some(Page::PlayFrom),
+        Act::ToggleYtVideo => Some(Page::VideoOptions),
         _ => None,
     };
     if let Some(page) = next_page {
@@ -509,21 +512,8 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         return;
     }
     // these keep the sheet open while flipping a player toggle in place
-    if matches!(act, Act::ToggleYtVideo | Act::ToggleHqCovers) {
+    if matches!(act, Act::ToggleHqCovers) {
         match act {
-            Act::ToggleYtVideo => {
-                let was = pref_bool(&shell.settings, &["nowPlaying", "ytVideoBackground"], false);
-                set_pref(&mut shell.settings, &["nowPlaying", "ytVideoBackground"], json!(!was));
-                shell.backend.update_settings(shell.settings.clone());
-                if yt_video_enabled(&shell.settings) {
-                    if let Some(song) = shell.current.clone() {
-                        shell.backend.video_stream(song, canvas_high_quality(&shell.settings));
-                    }
-                    shell.toast("YouTube video enabled.".into());
-                } else {
-                    shell.toast("YouTube video turned off.".into());
-                }
-            }
             Act::ToggleHqCovers => {
                 let was = pref_bool(&shell.settings, &["nowPlaying", "canvasBestQuality"], true);
                 set_pref(&mut shell.settings, &["nowPlaying", "canvasBestQuality"], json!(!was));
@@ -941,7 +931,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let width = match page {
         Page::Actions | Page::Playlists | Page::Delete => WIDTH,
         Page::Pages => super::pages_menu::WIDTH,
-        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation | Page::PlayFrom => 320.0,
+        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation | Page::PlayFrom | Page::VideoOptions => 320.0,
         Page::AboutSong | Page::StreamInfo => 360.0,
     }
     .min((w - 32.0).max(260.0));
@@ -957,6 +947,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         Page::SleepTimer => super::sleep_timer::build(shell, ui, show_back),
         Page::Output => super::play_on::build(shell, ui, show_back),
         Page::PlayFrom => super::play_from::build(shell, ui, width),
+        Page::VideoOptions => super::video_menu::build(shell, ui),
         Page::Repeat | Page::Speed | Page::Translation => playback_options(shell, ui, page),
     };
     let draggable = shell.theme.active() && anchor == id("fp-more");
@@ -970,7 +961,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         if ui.dragging(handle) { rect.y += delta.min(h * 0.6); }
         if ui.released_from(handle) && delta >= 44.0 { shell.sheet.close(); }
     }
-    let scrollable = ph + handle_height > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer | Page::PlayFrom);
+    let scrollable = ph + handle_height > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer | Page::PlayFrom | Page::VideoOptions);
     let inner = if scrollable {
         col().scroll_y(id("sheet-scroll")).w_full().grow(1.0).min_h(0.0).gap(GAP).children(body)
     } else {
