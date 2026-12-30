@@ -19,7 +19,7 @@ pub(crate) enum Category {
     Profiles,
     Local,
     Advanced,
-    Experimental,
+    Import,
 }
 
 impl Category {
@@ -35,8 +35,8 @@ impl Category {
         Category::Devices,
         Category::Profiles,
         Category::Local,
+        Category::Import,
         Category::Advanced,
-        Category::Experimental,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -53,7 +53,7 @@ impl Category {
             Self::Profiles => "Profiles",
             Self::Local => "Local music",
             Self::Advanced => "Advanced",
-            Self::Experimental => "Experimental",
+            Self::Import => "Import & sync",
         }
     }
 
@@ -71,7 +71,7 @@ impl Category {
             Self::Profiles => "artist",
             Self::Local => "music",
             Self::Advanced => "settings",
-            Self::Experimental => "flask",
+            Self::Import => "library",
         }
     }
 
@@ -89,7 +89,7 @@ impl Category {
             "profiles" | "profile" => Some(Self::Profiles),
             "local" => Some(Self::Local),
             "advanced" => Some(Self::Advanced),
-            "experimental" | "exp" | "labs" => Some(Self::Experimental),
+            "import" | "sync" => Some(Self::Import),
             _ => None,
         }
     }
@@ -154,7 +154,8 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Use my source order", keywords: "lyrics provider order priority custom sort override", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Artist separators", keywords: "local offline split multiple artists delimiter comma semicolon slash feat ft", cat: Category::Local, sub: None },
     SearchEntry { title: "Reset whole app", keywords: "factory reset erase wipe clear all data profiles start fresh", cat: Category::Advanced, sub: None },
-    SearchEntry { title: "First-user onboarding", keywords: "welcome setup intro wizard", cat: Category::Experimental, sub: None },
+    SearchEntry { title: "Bring your music", keywords: "import spotify apple music tidal csv zip backup playlist transfer", cat: Category::Import, sub: None },
+    SearchEntry { title: "Keep in sync with YouTube Music", keywords: "youtube account likes playlists sign in", cat: Category::Import, sub: None },
 ];
 
 #[derive(Clone, Copy)]
@@ -433,9 +434,9 @@ pub(crate) fn romanize_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "romanizeLyrics"], true)
 }
 
-// the full player's cover as a square card with softly fading lyrics, hardcoded default unless toggled off
+// the full player's cover as a square card with softly fading lyrics, instead of the edge to edge cover melting into the wash
 pub(crate) fn square_player(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "squarePlayer"], true)
+    pref_bool(s, &["nowPlaying", "squarePlayer"], false)
 }
 
 // covers move unless they're switched off or data saver is on, the way the phone keeps them still to save data
@@ -453,15 +454,10 @@ pub(crate) fn yt_video_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "ytVideoBackground"], false) && !pref_bool(s, &["behavior", "dataSaver"], false)
 }
 
-pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
-    pref_bool(s, &["onboarding", "completed"], false)
-}
-
 // automatically show synced playlists from paired devices inside Library -> Playlists and the sidebar rail
 pub(crate) fn auto_show_device_playlists(s: &AppSettings) -> bool {
     pref_bool(s, &["devices", "autoShowDevicePlaylists"], false)
 }
-
 pub(crate) fn profile_name(s: &AppSettings) -> String {
     let saved = pref_str(s, &["profile", "name"], "").trim();
     if !saved.is_empty() {
@@ -643,12 +639,12 @@ mod tests {
     fn system_default_preserves_explicit_languages_and_player_style() {
         let mut s = AppSettings::default();
         assert_eq!(language(&s), "system");
-        assert!(square_player(&s));
-        set_pref(&mut s, &["nowPlaying", "squarePlayer"], json!(false));
+        assert!(!square_player(&s));
+        set_pref(&mut s, &["nowPlaying", "squarePlayer"], json!(true));
         for code in ["es", "en", "ko", "fr", "pt-BR", "system"] {
             set_pref(&mut s, &["behavior", "language"], json!(code));
             assert_eq!(language(&s), code);
-            assert!(!square_player(&s));
+            assert!(square_player(&s));
         }
         assert!(search_matches("cuadrado").iter().any(|e| e.title == "Player style"));
         assert!(search_matches("idioma").iter().any(|e| e.title == "Language"));
@@ -659,7 +655,7 @@ mod tests {
         assert!(search_matches("equalizer").iter().any(|e| e.cat == Category::AudioLab));
         assert!(search_matches("phone").iter().any(|e| e.cat == Category::Devices));
         assert!(search_matches("bloom").iter().any(|e| e.cat == Category::NowPlaying));
-        assert!(search_matches("onboarding").iter().any(|e| e.cat == Category::Experimental));
+        assert!(search_matches("spotify").iter().any(|e| e.cat == Category::Import));
         assert!(search_matches("descriptions").is_empty());
         assert!(search_matches("한글").iter().any(|e| e.cat == Category::NowPlaying));
     }
@@ -689,12 +685,10 @@ mod tests {
     }
 
     #[test]
-    fn square_player_defaults_to_true_even_with_legacy_edge_pref() {
+    fn the_player_runs_edge_to_edge_until_the_square_one_is_picked() {
         let mut s = AppSettings::default();
-        assert!(square_player(&s));
-        set_pref(&mut s, &["nowPlaying", "playerStyle"], json!("edge"));
-        assert!(square_player(&s));
-        set_pref(&mut s, &["nowPlaying", "squarePlayer"], json!(false));
         assert!(!square_player(&s));
+        set_pref(&mut s, &["nowPlaying", "squarePlayer"], json!(true));
+        assert!(square_player(&s));
     }
 }

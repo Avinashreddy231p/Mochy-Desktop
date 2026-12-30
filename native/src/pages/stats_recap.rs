@@ -101,7 +101,7 @@ pub fn view<'a>(
                     .bg(if active {
                         CHIP_ACTIVE
                     } else {
-                        CHIP_BG.lerp(SURFACE_HOVER, lit * 0.4)
+                        CHIP_BG.lerp(*SURFACE_HOVER, lit * 0.4)
                     })
                     .stroke(1.0, if active { ACCENT.with_alpha(0.45) } else { CARD_BORDER })
                     .pad(6.0, 14.0, 6.0, 14.0)

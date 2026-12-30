@@ -261,7 +261,7 @@ pub fn music_by_decade<'a>(
                 .align_center()
                 .gap(10.0)
                 .radius(6.0)
-                .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, if is_sel { 0.45 } else if is_hov { 0.3 } else { 0.0 }))
+                .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, if is_sel { 0.45 } else if is_hov { 0.3 } else { 0.0 }))
                 .pad(0.0, 6.0, 0.0, 6.0)
                 .child(
                     text(
@@ -341,7 +341,7 @@ pub fn music_by_decade<'a>(
                         .align_center()
                         .gap(10.0)
                         .radius(8.0)
-                        .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+                        .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
                         .pad(4.0, 8.0, 4.0, 6.0)
                         .child(match thumb {
                             Some(img) => image(img).size(32.0, 32.0).radius(6.0).no_shrink(),
@@ -741,7 +741,7 @@ pub fn music_ratio<'a>(ui: &mut Ui, s: &ListeningStats, anim_start: f32) -> (El<
         let mut c = col()
             .id(rid)
             .radius(10.0)
-            .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, if is_hov { 0.35 } else { lit * 0.25 }))
+            .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, if is_hov { 0.35 } else { lit * 0.25 }))
             .pad(6.0, 12.0, 6.0, 10.0)
             .gap(1.0)
             .child(
@@ -867,7 +867,7 @@ pub fn anniversaries_card<'a>(
         .align_center()
         .gap(12.0)
         .radius(12.0)
-        .bg(Color::hex(0x161616).lerp(SURFACE_HOVER, lit * 0.4))
+        .bg(Color::hex(0x161616).lerp(*SURFACE_HOVER, lit * 0.4))
         .pad(12.0, 14.0, 12.0, 14.0)
         .child(match thumb {
             Some(img) => image(img).size(56.0, 56.0).radius(10.0).no_shrink(),

@@ -805,7 +805,7 @@ pub fn view<'a>(
                 .size(34.0, 34.0)
                 .radius(17.0)
                 .center()
-                .bg(Color::WHITE.lerp(ACCENT, edit_cover_lit * 0.25))
+                .bg(Color::WHITE.lerp(*ACCENT, edit_cover_lit * 0.25))
                 .shadow(4.0, 12.0, Color::BLACK.with_alpha(0.45))
                 .child(icon("edit", 14.0, Color::BLACK))
         });
@@ -819,7 +819,7 @@ pub fn view<'a>(
         .center()
         .bg(ACCENT.with_alpha(0.92 + 0.08 * play_lit))
         .scale(play_press)
-        .child(play_glyph(ui, play_id, sounding_here, (14.0, 16.0), ACCENT_INK));
+        .child(play_glyph(ui, play_id, sounding_here, (14.0, 16.0), *ACCENT_INK));
 
     let circle_btn = |ui: &mut Ui, btn_id: Id, icon_name: &'static str, tint: Color| -> El<'a> {
         let lit = hover(ui, btn_id);
@@ -830,7 +830,7 @@ pub fn view<'a>(
             .radius(19.0)
             .center()
             .bg(SURFACE_HOVER.with_alpha(0.75 + 0.25 * lit))
-            .stroke(1.0, BORDER_SUBTLE)
+            .stroke(1.0, *BORDER_SUBTLE)
             .scale(press)
             .child(icon(icon_name, 15.0, tint))
     };
@@ -844,17 +844,17 @@ pub fn view<'a>(
         .scale(0.90 + 0.10 * motion.controls_progress)
         .opacity(motion.controls_progress.clamp(0.0, 1.0))
         .child(play_btn)
-        .child(circle_btn(ui, shuffle_id, "shuffle", TEXT));
+        .child(circle_btn(ui, shuffle_id, "shuffle", *TEXT));
     if can_download {
         let dl_lit = hover(ui, download_id);
         let dl_press = bounce(ui, download_id, 1.0, 0.93);
         let pct_int = (dl_pct * 100.0).round() as usize;
         let dl_inner = if dl_is_active {
-            text(format!("{pct_int}%"), bold(9.5, ACCENT).lines(1))
+            text(format!("{pct_int}%"), bold(9.5, *ACCENT).lines(1))
         } else if dl_all_done {
-            icon("check", 15.0, ACCENT)
+            icon("check", 15.0, *ACCENT)
         } else {
-            icon("download", 15.0, TEXT)
+            icon("download", 15.0, *TEXT)
         };
         actions_row = actions_row.child(
             row()
@@ -863,7 +863,7 @@ pub fn view<'a>(
                 .radius(19.0)
                 .center()
                 .bg(if dl_is_active || dl_all_done { ACCENT.with_alpha(0.14 + 0.08 * dl_lit) } else { SURFACE_HOVER.with_alpha(0.75 + 0.25 * dl_lit) })
-                .stroke(1.0, if dl_is_active || dl_all_done { ACCENT.with_alpha(0.35) } else { BORDER_SUBTLE })
+                .stroke(1.0, if dl_is_active || dl_all_done { ACCENT.with_alpha(0.35) } else { *BORDER_SUBTLE })
                 .scale(dl_press)
                 .child(dl_inner),
         );
@@ -872,12 +872,12 @@ pub fn view<'a>(
         ui,
         swap_id,
         if state.show_more_like { "chart" } else { "playlistPlay" },
-        TEXT,
+        *TEXT,
     ));
     if !editable && can_add_local {
-        actions_row = actions_row.child(circle_btn(ui, local_id, "plus", TEXT));
+        actions_row = actions_row.child(circle_btn(ui, local_id, "plus", *TEXT));
     }
-    actions_row = actions_row.child(circle_btn(ui, more_id, "more", TEXT));
+    actions_row = actions_row.child(circle_btn(ui, more_id, "more", *TEXT));
 
     let back_lit = hover(ui, back_id);
     let back_btn = row()
@@ -888,10 +888,10 @@ pub fn view<'a>(
         .gap(6.0)
         .radius(15.0)
         .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, back_lit))
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("arrowLeft", 12.0, TEXT))
-        .child(text("Back", bold(12.0, TEXT)));
+        .bg(SURFACE.lerp(*SURFACE_HOVER, back_lit))
+        .stroke(1.0, *BORDER_SUBTLE)
+        .child(icon("arrowLeft", 12.0, *TEXT))
+        .child(text("Back", bold(12.0, *TEXT)));
 
     let creator_id = id("pl-creator");
     let can_open_profile = editable || is_liked;
@@ -932,10 +932,10 @@ pub fn view<'a>(
                                 .align_center()
                                 .bg(ACCENT.with_alpha(0.16))
                                 .stroke(1.0, ACCENT.with_alpha(0.35))
-                                .child(text(format!("#{} · {}", rs.rank, rs.tier), bold(10.5, ACCENT)))
+                                .child(text(format!("#{} · {}", rs.rank, rs.tier), bold(10.5, *ACCENT)))
                         }))
                         .child_if(collection.is_some_and(|c| c.is_pinned), || {
-                            row().h(24.0).px(8.0).gap(4.0).radius(12.0).align_center().bg(PILL_ACTIVE).child(icon("pin", 11.0, ACCENT)).child(text("Pinned", bold(10.5, ACCENT)))
+                            row().h(24.0).px(8.0).gap(4.0).radius(12.0).align_center().bg(*PILL_ACTIVE).child(icon("pin", 11.0, *ACCENT)).child(text("Pinned", bold(10.5, *ACCENT)))
                         }),
                 ),
         )
@@ -946,14 +946,14 @@ pub fn view<'a>(
                 .align_center()
                 .child(cover_wrap)
                 .child(
-                    text_raw(title, bold(22.0, TEXT).line_height(1.12).lines(2))
+                    text_raw(title, bold(22.0, *TEXT).line_height(1.12).lines(2))
                         .align_center()
                         .margin(4.0, 0.0, 0.0, 0.0)
                         .offset(0.0, 8.0 * (1.0 - motion.title_progress))
                         .opacity(motion.title_progress.clamp(0.0, 1.0)),
                 )
                 .child_if(!description.is_empty(), || {
-                    text_raw(description, font(12.0, TEXT_SECONDARY).lines(2))
+                    text_raw(description, font(12.0, *TEXT_SECONDARY).lines(2))
                         .align_center()
                         .offset(0.0, 5.0 * (1.0 - motion.metadata_progress))
                         .opacity(motion.metadata_progress.clamp(0.0, 1.0))
@@ -969,13 +969,13 @@ pub fn view<'a>(
                         .bg(SURFACE_HOVER.with_alpha(0.70 * creator_lit))
                         .offset(0.0, 5.0 * (1.0 - motion.metadata_progress))
                         .opacity(motion.metadata_progress.clamp(0.0, 1.0))
-                        .child(row().size(20.0, 20.0).radius(10.0).center().bg(PILL_ACTIVE).child(text(creator_initial, bold(10.5, TEXT))))
-                        .child(text(creator_name, font(12.5, TEXT))),
+                        .child(row().size(20.0, 20.0).radius(10.0).center().bg(*PILL_ACTIVE).child(text(creator_initial, bold(10.5, *TEXT))))
+                        .child(text(creator_name, font(12.5, *TEXT))),
                 )
-                .child(text(meta_line, font(11.5, TEXT_SECONDARY)).offset(0.0, 5.0 * (1.0 - motion.metadata_progress)).opacity(motion.metadata_progress.clamp(0.0, 1.0)))
-                .child(text(count_line, font(11.5, TEXT_TERTIARY)).offset(0.0, 5.0 * (1.0 - motion.metadata_progress)).opacity(motion.metadata_progress.clamp(0.0, 1.0)))
-                .child_opt(created_line.map(|line| text(line, font(10.5, TEXT_TERTIARY)).opacity(motion.metadata_progress.clamp(0.0, 1.0))))
-                .child_if(is_mirrored, || text("Synced read-only from your device", font(10.5, TEXT_TERTIARY))),
+                .child(text(meta_line, font(11.5, *TEXT_SECONDARY)).offset(0.0, 5.0 * (1.0 - motion.metadata_progress)).opacity(motion.metadata_progress.clamp(0.0, 1.0)))
+                .child(text(count_line, font(11.5, *TEXT_TERTIARY)).offset(0.0, 5.0 * (1.0 - motion.metadata_progress)).opacity(motion.metadata_progress.clamp(0.0, 1.0)))
+                .child_opt(created_line.map(|line| text(line, font(10.5, *TEXT_TERTIARY)).opacity(motion.metadata_progress.clamp(0.0, 1.0))))
+                .child_if(is_mirrored, || text("Synced read-only from your device", font(10.5, *TEXT_TERTIARY))),
         )
         .child(actions_row);
 
@@ -1010,7 +1010,7 @@ pub fn view<'a>(
                     .radius(14.0)
                     .center()
                     .bg(SURFACE_HOVER.with_alpha(0.5 + 0.5 * clear_lit))
-                    .child(icon("close", 12.0, TEXT_SECONDARY.lerp(TEXT, clear_lit))),
+                    .child(icon("close", 12.0, TEXT_SECONDARY.lerp(*TEXT, clear_lit))),
             )
     } else {
         let s_lit = hover(ui, search_open_id);
@@ -1020,8 +1020,8 @@ pub fn view<'a>(
             .radius(16.0)
             .center()
             .bg(SURFACE_HOVER.with_alpha(0.65 + 0.35 * s_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("search", 13.0, TEXT_SECONDARY.lerp(TEXT, s_lit)))
+            .stroke(1.0, *BORDER_SUBTLE)
+            .child(icon("search", 13.0, TEXT_SECONDARY.lerp(*TEXT, s_lit)))
     };
 
     let f_lit = hover(ui, filter_btn_id);
@@ -1033,10 +1033,10 @@ pub fn view<'a>(
         .gap(5.0)
         .radius(16.0)
         .align_center()
-        .bg(if filter_active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(0.65 + 0.35 * f_lit) })
-        .stroke(1.0, if state.filter != 0 { ACCENT.with_alpha(0.45) } else { BORDER_SUBTLE })
-        .child(icon("swap", 12.0, if filter_active { ACCENT } else { TEXT_SECONDARY }))
-        .child(text(if state.filter == 0 { "Filter" } else { FILTERS[state.filter] }, bold(11.5, if filter_active { ACCENT } else { TEXT })));
+        .bg(if filter_active { *PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(0.65 + 0.35 * f_lit) })
+        .stroke(1.0, if state.filter != 0 { ACCENT.with_alpha(0.45) } else { *BORDER_SUBTLE })
+        .child(icon("swap", 12.0, if filter_active { *ACCENT } else { *TEXT_SECONDARY }))
+        .child(text(if state.filter == 0 { "Filter" } else { FILTERS[state.filter] }, bold(11.5, if filter_active { *ACCENT } else { *TEXT })));
 
     let sel_lit = hover(ui, select_btn_id);
     let select_btn = row()
@@ -1046,10 +1046,10 @@ pub fn view<'a>(
         .gap(6.0)
         .radius(16.0)
         .align_center()
-        .bg(if state.selecting { ACCENT } else { SURFACE_HOVER.with_alpha(0.65 + 0.35 * sel_lit) })
-        .stroke(1.0, if state.selecting { ACCENT } else { BORDER_SUBTLE })
-        .child(icon("check", 12.0, if state.selecting { ACCENT_INK } else { TEXT }))
-        .child(text(if state.selecting { "Done" } else { "Select" }, bold(12.0, if state.selecting { ACCENT_INK } else { TEXT })));
+        .bg(if state.selecting { *ACCENT } else { SURFACE_HOVER.with_alpha(0.65 + 0.35 * sel_lit) })
+        .stroke(1.0, if state.selecting { *ACCENT } else { *BORDER_SUBTLE })
+        .child(icon("check", 12.0, if state.selecting { *ACCENT_INK } else { *TEXT }))
+        .child(text(if state.selecting { "Done" } else { "Select" }, bold(12.0, if state.selecting { *ACCENT_INK } else { *TEXT })));
 
     let is_filtered = !query.is_empty() || state.filter != 0;
     // 7-second Undo alert banner with standout danger styling and countdown bar
@@ -1150,8 +1150,8 @@ pub fn view<'a>(
             .no_shrink()
             .radius(12.0)
             .center()
-            .bg(if active { ACCENT } else { SURFACE_HOVER.with_alpha(0.45 * lit) })
-            .child(text(label, if active { bold(11.5, ACCENT_INK) } else { font(11.5, TEXT_SECONDARY.lerp(TEXT, lit)) }))
+            .bg(if active { *ACCENT } else { SURFACE_HOVER.with_alpha(0.45 * lit) })
+            .child(text(label, if active { bold(11.5, *ACCENT_INK) } else { font(11.5, TEXT_SECONDARY.lerp(*TEXT, lit)) }))
     };
     let content_tabs = row()
         .h(30.0)
@@ -1161,7 +1161,7 @@ pub fn view<'a>(
         .radius(15.0)
         .align_center()
         .bg(Color::WHITE.with_alpha(0.05))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .child(tab_seg(ui, tab_tracks_id, "Tracks", ContentTab::Tracks))
         .child(tab_seg(ui, tab_albums_id, "Albums", ContentTab::Albums))
         .child(tab_seg(ui, tab_artists_id, "Artists", ContentTab::Artists));
@@ -1183,7 +1183,7 @@ pub fn view<'a>(
                     } else {
                         format!("{} tracks", all_songs.len())
                     },
-                    font(12.0, TEXT_TERTIARY),
+                    font(12.0, *TEXT_TERTIARY),
                 )),
         )
         .child(content_tabs)
@@ -1208,9 +1208,9 @@ pub fn view<'a>(
                 .no_shrink()
                 .radius(13.0)
                 .center()
-                .bg(if active { ACCENT } else { Color::WHITE.with_alpha(0.05 + 0.06 * lit) })
-                .stroke(1.0, if active { ACCENT } else { BORDER_SUBTLE })
-                .child(text(display, if active { bold(11.0, ACCENT_INK).lines(1) } else { font(11.0, TEXT_SECONDARY.lerp(TEXT, lit)).lines(1) })),
+                .bg(if active { *ACCENT } else { Color::WHITE.with_alpha(0.05 + 0.06 * lit) })
+                .stroke(1.0, if active { *ACCENT } else { *BORDER_SUBTLE })
+                .child(text(display, if active { bold(11.0, *ACCENT_INK).lines(1) } else { font(11.0, TEXT_SECONDARY.lerp(*TEXT, lit)).lines(1) })),
         );
     }
 
@@ -1223,8 +1223,8 @@ pub fn view<'a>(
             .no_shrink()
             .radius(11.0)
             .center()
-            .bg(if active { ACCENT } else { SURFACE_HOVER.with_alpha(0.55 * lit) })
-            .child(icon(ico, 11.0, if active { ACCENT_INK } else { TEXT_SECONDARY.lerp(TEXT, lit) }))
+            .bg(if active { *ACCENT } else { SURFACE_HOVER.with_alpha(0.55 * lit) })
+            .child(icon(ico, 11.0, if active { *ACCENT_INK } else { TEXT_SECONDARY.lerp(*TEXT, lit) }))
     };
     let view_switcher = row()
         .h(28.0)
@@ -1234,7 +1234,7 @@ pub fn view<'a>(
         .radius(14.0)
         .align_center()
         .bg(Color::WHITE.with_alpha(0.05))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .child(view_seg(ui, view_comfort_id, "list", ViewMode::Comfort))
         .child(view_seg(ui, view_compact_id, "swap", ViewMode::Compact))
         .child(view_seg(ui, view_masonry_id, "grid", ViewMode::Masonry))
@@ -1254,10 +1254,10 @@ pub fn view<'a>(
                 .no_shrink()
                 .radius(14.0)
                 .align_center()
-                .bg(if state.horizontal_grid { PILL_ACTIVE } else { Color::WHITE.with_alpha(0.05 + 0.06 * dir_lit) })
-                .stroke(1.0, if state.horizontal_grid { ACCENT.with_alpha(0.45) } else { BORDER_SUBTLE })
-                .child(icon(if state.horizontal_grid { "arrowRight" } else { "chevron" }, 11.0, if state.horizontal_grid { ACCENT } else { TEXT_SECONDARY }))
-                .child(text(if state.horizontal_grid { "Horiz" } else { "Vert" }, bold(10.5, if state.horizontal_grid { ACCENT } else { TEXT_SECONDARY })))
+                .bg(if state.horizontal_grid { *PILL_ACTIVE } else { Color::WHITE.with_alpha(0.05 + 0.06 * dir_lit) })
+                .stroke(1.0, if state.horizontal_grid { ACCENT.with_alpha(0.45) } else { *BORDER_SUBTLE })
+                .child(icon(if state.horizontal_grid { "arrowRight" } else { "chevron" }, 11.0, if state.horizontal_grid { *ACCENT } else { *TEXT_SECONDARY }))
+                .child(text(if state.horizontal_grid { "Horiz" } else { "Vert" }, bold(10.5, if state.horizontal_grid { *ACCENT } else { *TEXT_SECONDARY })))
         })
         .child(view_switcher);
 
@@ -1271,7 +1271,7 @@ pub fn view<'a>(
         .child(right_controls);
 
     let filter_strip = if state.filter_open {
-        let mut strip = row().w_full().no_shrink().gap(6.0).wrap().align_center().child(text("Filter:", font(11.0, TEXT_TERTIARY)).margin(0.0, 4.0, 0.0, 2.0));
+        let mut strip = row().w_full().no_shrink().gap(6.0).wrap().align_center().child(text("Filter:", font(11.0, *TEXT_TERTIARY)).margin(0.0, 4.0, 0.0, 2.0));
         for (i, label) in FILTERS.iter().enumerate() {
             let fid = id_at("pl-filter-chip", i);
             let lit = hover(ui, fid);
@@ -1284,8 +1284,8 @@ pub fn view<'a>(
                     .radius(12.0)
                     .center()
                     .bg(if active { ACCENT.with_alpha(0.18) } else { Color::WHITE.with_alpha(0.04 + 0.05 * lit) })
-                    .stroke(1.0, if active { ACCENT.with_alpha(0.45) } else { BORDER_SUBTLE })
-                    .child(text(*label, if active { bold(11.0, ACCENT) } else { font(11.0, TEXT_SECONDARY) })),
+                    .stroke(1.0, if active { ACCENT.with_alpha(0.45) } else { *BORDER_SUBTLE })
+                    .child(text(*label, if active { bold(11.0, *ACCENT) } else { font(11.0, *TEXT_SECONDARY) })),
             );
         }
         Some(strip)
@@ -1300,11 +1300,11 @@ pub fn view<'a>(
         let pill = |ui: &mut Ui, btn_id: Id, label: &'static str, ico: &'static str, enabled: bool, danger: bool| -> El<'a> {
             let lit = if enabled { hover(ui, btn_id) } else { 0.0 };
             let fg = if !enabled {
-                TEXT_TERTIARY
+                *TEXT_TERTIARY
             } else if danger {
                 Color::hex(0xff8a80)
             } else {
-                TEXT
+                *TEXT
             };
             row()
                 .id(btn_id)
@@ -1314,7 +1314,7 @@ pub fn view<'a>(
                 .radius(14.0)
                 .align_center()
                 .bg(if danger && enabled { Color::hex(0xff5252).with_alpha(0.14 + 0.12 * lit) } else { SURFACE_HOVER.with_alpha(0.75 + 0.25 * lit) })
-                .stroke(1.0, BORDER_SUBTLE)
+                .stroke(1.0, *BORDER_SUBTLE)
                 .opacity(if enabled { 1.0 } else { 0.5 })
                 .child(icon(ico, 11.5, fg))
                 .child(text(label, bold(11.0, fg)))
@@ -1336,7 +1336,7 @@ pub fn view<'a>(
                 row()
                     .gap(8.0)
                     .align_center()
-                    .child(text(format!("{sel_count} selected"), bold(11.5, ACCENT)))
+                    .child(text(format!("{sel_count} selected"), bold(11.5, *ACCENT)))
                     .child(
                         row()
                             .id(batch_all_id)
@@ -1345,7 +1345,7 @@ pub fn view<'a>(
                             .radius(12.0)
                             .center()
                             .bg(SURFACE_HOVER.with_alpha(0.5 + 0.5 * all_lit))
-                            .child(text(if all_selected { "Clear" } else { "Select all" }, font(11.0, TEXT))),
+                            .child(text(if all_selected { "Clear" } else { "Select all" }, font(11.0, *TEXT))),
                     ),
             )
             .child(
@@ -1364,8 +1364,8 @@ pub fn view<'a>(
                 .w_full()
                 .no_shrink()
                 .radius(10.0)
-                .bg(PANEL)
-                .stroke(1.0, BORDER_SUBTLE)
+                .bg(*PANEL)
+                .stroke(1.0, *BORDER_SUBTLE)
                 .pad(8.0, 10.0, 8.0, 10.0)
                 .gap(6.0)
                 .wrap()
@@ -1378,9 +1378,9 @@ pub fn view<'a>(
                         .gap(5.0)
                         .radius(13.0)
                         .align_center()
-                        .bg(ACCENT)
-                        .child(icon("plus", 11.0, ACCENT_INK))
-                        .child(text("New playlist", bold(11.0, ACCENT_INK))),
+                        .bg(*ACCENT)
+                        .child(icon("plus", 11.0, *ACCENT_INK))
+                        .child(text("New playlist", bold(11.0, *ACCENT_INK))),
                 );
             if let Some(s) = snap {
                 for (k, pl) in s.playlists.iter().enumerate() {
@@ -1394,8 +1394,8 @@ pub fn view<'a>(
                             .radius(13.0)
                             .center()
                             .bg(SURFACE_HOVER.with_alpha(0.65 + 0.35 * tlit))
-                            .stroke(1.0, BORDER_SUBTLE)
-                            .child(text(pl.name.clone(), font(11.0, TEXT).lines(1))),
+                            .stroke(1.0, *BORDER_SUBTLE)
+                            .child(text(pl.name.clone(), font(11.0, *TEXT).lines(1))),
                     );
                 }
             }
@@ -1515,7 +1515,7 @@ pub fn view<'a>(
         .offset(10.0 * (1.0 - motion.toolbar_progress), 0.0)
         .opacity(motion.toolbar_progress.max(0.01).clamp(0.0, 1.0))
         .child(sticky_toolbar)
-        .child(div().w_full().h(1.0).no_shrink().bg(BORDER_SUBTLE))
+        .child(div().w_full().h(1.0).no_shrink().bg(*BORDER_SUBTLE))
         .child(scroll_list.opacity(motion.tracks_progress.clamp(0.0, 1.0)));
     let tracks_card = if split {
         tracks_card_base.h_full().min_h(0.0)
@@ -1639,9 +1639,9 @@ fn build_more_like_card<'a>(
             .radius(11.0)
             .center()
             .bg(Color::WHITE.with_alpha(0.03))
-            .stroke(1.0, BORDER_SUBTLE)
+            .stroke(1.0, *BORDER_SUBTLE)
             .pad(10.0, 14.0, 10.0, 14.0)
-            .child(text("No other playlists yet.", font(12.0, TEXT_SECONDARY)).align_center())
+            .child(text("No other playlists yet.", font(12.0, *TEXT_SECONDARY)).align_center())
     } else {
         let mut shelf = row()
             .scroll_x(id("pl-mlt-scroll"))
@@ -1670,7 +1670,7 @@ fn build_more_like_card<'a>(
                         .no_shrink()
                         .center()
                         .bg(if pl.is_liked { ACCENT.with_alpha(0.18) } else { Color::WHITE.with_alpha(0.06) })
-                        .child(icon(if pl.is_liked { "heart" } else { "music" }, 22.0, if pl.is_liked { ACCENT } else { TEXT_TERTIARY })),
+                        .child(icon(if pl.is_liked { "heart" } else { "music" }, 22.0, if pl.is_liked { *ACCENT } else { *TEXT_TERTIARY })),
                 }
             } else {
                 row()
@@ -1679,7 +1679,7 @@ fn build_more_like_card<'a>(
                     .no_shrink()
                     .center()
                     .bg(if pl.is_liked { ACCENT.with_alpha(0.18) } else { Color::WHITE.with_alpha(0.06) })
-                    .child(icon(if pl.is_liked { "heart" } else { "music" }, 22.0, if pl.is_liked { ACCENT } else { TEXT_TERTIARY }))
+                    .child(icon(if pl.is_liked { "heart" } else { "music" }, 22.0, if pl.is_liked { *ACCENT } else { *TEXT_TERTIARY }))
             };
             let tile = col()
                 .id(cid)
@@ -1689,7 +1689,7 @@ fn build_more_like_card<'a>(
                 .gap(5.0)
                 .radius(12.0)
                 .bg(Color::WHITE.with_alpha(0.03 + 0.055 * lit))
-                .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.32 * lit) } else { BORDER_SUBTLE })
+                .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.32 * lit) } else { *BORDER_SUBTLE })
                 .scale(press)
                 .child(
                     div()
@@ -1709,8 +1709,8 @@ fn build_more_like_card<'a>(
                                 .child(text(format!("#{r}"), bold(9.0, Color::WHITE)))
                         })),
                 )
-                .child(text(pl.name.clone(), bold(11.5, TEXT).lines(1)))
-                .child(text(pl.meta.clone(), font(10.0, TEXT_SECONDARY).lines(1)));
+                .child(text(pl.name.clone(), bold(11.5, *TEXT).lines(1)))
+                .child(text(pl.meta.clone(), font(10.0, *TEXT_SECONDARY).lines(1)));
             shelf = shelf.child(tile);
         }
         shelf
@@ -1722,7 +1722,7 @@ fn build_more_like_card<'a>(
         .clip()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(13.0, 14.0, 14.0, 14.0)
         .gap(9.0)
         .child(
@@ -1730,7 +1730,7 @@ fn build_more_like_card<'a>(
                 .w_full()
                 .align_center()
                 .justify_between()
-                .child(text("More like this", bold(13.0, TEXT)))
+                .child(text("More like this", bold(13.0, *TEXT)))
                 .child(
                     row()
                         .id(hdr_swap_id)
@@ -1740,8 +1740,8 @@ fn build_more_like_card<'a>(
                         .radius(11.0)
                         .align_center()
                         .bg(SURFACE_HOVER.with_alpha(0.45 + 0.45 * swap_lit))
-                        .child(icon("chart", 10.5, TEXT_SECONDARY.lerp(ACCENT, swap_lit)))
-                        .child(text("Stats", font(11.0, TEXT_SECONDARY.lerp(ACCENT, swap_lit)))),
+                        .child(icon("chart", 10.5, TEXT_SECONDARY.lerp(*ACCENT, swap_lit)))
+                        .child(text("Stats", font(11.0, TEXT_SECONDARY.lerp(*ACCENT, swap_lit)))),
                 ),
         )
         .child(body)
@@ -1770,7 +1770,7 @@ fn build_compact_stats_card<'a>(
             .h(48.0)
             .radius(11.0)
             .bg(Color::WHITE.with_alpha(0.035))
-            .stroke(1.0, BORDER_SUBTLE)
+            .stroke(1.0, *BORDER_SUBTLE)
             .pad(6.0, 10.0, 6.0, 10.0)
             .gap(8.0)
             .align_center()
@@ -1781,15 +1781,15 @@ fn build_compact_stats_card<'a>(
                     .radius(8.0)
                     .center()
                     .bg(if hi { ACCENT.with_alpha(0.14) } else { Color::WHITE.with_alpha(0.05) })
-                    .child(icon(ico, 12.0, if hi { ACCENT } else { TEXT_SECONDARY })),
+                    .child(icon(ico, 12.0, if hi { *ACCENT } else { *TEXT_SECONDARY })),
             )
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(1.0)
-                    .child(text(label, font(9.5, TEXT_TERTIARY).lines(1)))
-                    .child(text(value, bold(14.0, if hi { ACCENT } else { TEXT }).lines(1))),
+                    .child(text(label, font(9.5, *TEXT_TERTIARY).lines(1)))
+                    .child(text(value, bold(14.0, if hi { *ACCENT } else { *TEXT }).lines(1))),
             )
     };
 
@@ -1798,8 +1798,8 @@ fn build_compact_stats_card<'a>(
         .w_full()
         .no_shrink()
         .radius(CARD_RADIUS)
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit * 0.45).with_alpha(0.88))
-        .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.35 * lit + 0.15) } else { BORDER_SUBTLE })
+        .bg(SURFACE.lerp(*SURFACE_HOVER, lit * 0.45).with_alpha(0.88))
+        .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.35 * lit + 0.15) } else { *BORDER_SUBTLE })
         .pad(13.0, 14.0, 14.0, 14.0)
         .gap(9.0)
         .scale(press)
@@ -1808,13 +1808,13 @@ fn build_compact_stats_card<'a>(
                 .w_full()
                 .align_center()
                 .justify_between()
-                .child(text("Stats", bold(13.0, TEXT)))
+                .child(text("Stats", bold(13.0, *TEXT)))
                 .child(
                     row()
                         .gap(4.0)
                         .align_center()
-                        .child(text("Full stats", font(11.0, TEXT_SECONDARY.lerp(ACCENT, lit))))
-                        .child(icon("chevron", 10.5, TEXT_SECONDARY.lerp(ACCENT, lit))),
+                        .child(text("Full stats", font(11.0, TEXT_SECONDARY.lerp(*ACCENT, lit))))
+                        .child(icon("chevron", 10.5, TEXT_SECONDARY.lerp(*ACCENT, lit))),
                 ),
         )
         .child(
@@ -1844,8 +1844,8 @@ fn build_compact_stats_card<'a>(
                 .w_full()
                 .justify_between()
                 .pad(2.0, 2.0, 0.0, 2.0)
-                .child(text(format!("{} visits", format_num(ac.visits)), font(10.5, TEXT_TERTIARY)))
-                .child(text(format!("{} played here", format_num(ac.in_playlist_plays)), font(10.5, TEXT_TERTIARY)))
+                .child(text(format!("{} visits", format_num(ac.visits)), font(10.5, *TEXT_TERTIARY)))
+                .child(text(format!("{} played here", format_num(ac.in_playlist_plays)), font(10.5, *TEXT_TERTIARY)))
         }))
 }
 
@@ -1881,10 +1881,10 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(17.0)
         .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, back_lit))
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("arrowLeft", 13.0, TEXT))
-        .child(text("Back to playlist", bold(13.0, TEXT).lines(1)));
+        .bg(SURFACE.lerp(*SURFACE_HOVER, back_lit))
+        .stroke(1.0, *BORDER_SUBTLE)
+        .child(icon("arrowLeft", 13.0, *TEXT))
+        .child(text("Back to playlist", bold(13.0, *TEXT).lines(1)));
 
     let header = row()
         .w_full()
@@ -1901,8 +1901,8 @@ fn build_full_stats_screen<'a>(
                 .child(
                     col()
                         .gap(2.0)
-                        .child(text("PLAYLIST ANALYTICS", font(10.5, ACCENT).lines(1)))
-                        .child(text_raw(title, bold(22.0, TEXT).lines(1))),
+                        .child(text("PLAYLIST ANALYTICS", font(10.5, *ACCENT).lines(1)))
+                        .child(text_raw(title, bold(22.0, *TEXT).lines(1))),
                 ),
         )
         .child_opt(analytics.filter(|a| a.rank > 0).map(|a| {
@@ -1921,7 +1921,7 @@ fn build_full_stats_screen<'a>(
                     } else {
                         format!("#{} of {} · {} · {}", a.rank, a.total_ranked_playlists, a.tier, pct_label)
                     },
-                    bold(12.0, ACCENT).lines(1),
+                    bold(12.0, *ACCENT).lines(1),
                 ))
         }));
 
@@ -1939,11 +1939,11 @@ fn build_full_stats_screen<'a>(
                     .h(180.0)
                     .radius(CARD_RADIUS)
                     .bg(SURFACE.with_alpha(0.86))
-                    .stroke(1.0, BORDER_SUBTLE)
+                    .stroke(1.0, *BORDER_SUBTLE)
                     .center()
                     .child(text(
                         if loading { "Computing playlist analytics…" } else { "No analytics available yet." },
-                        font(13.5, TEXT_SECONDARY),
+                        font(13.5, *TEXT_SECONDARY),
                     )),
             );
     };
@@ -1966,12 +1966,12 @@ fn build_full_stats_screen<'a>(
             .justify_center()
             .radius(CARD_RADIUS)
             .bg(if hi { ACCENT.with_alpha(0.11) } else { SURFACE.with_alpha(0.88) })
-            .stroke(1.0, if hi { ACCENT.with_alpha(0.32) } else { BORDER_SUBTLE })
+            .stroke(1.0, if hi { ACCENT.with_alpha(0.32) } else { *BORDER_SUBTLE })
             .pad(14.0, 16.0, 14.0, 16.0)
             .gap(4.0)
-            .child(text(label, font(10.0, TEXT_TERTIARY).lines(1)))
-            .child(text(value, bold(22.0, if hi { ACCENT } else { TEXT }).lines(1)))
-            .child(text(sub_label, font(11.0, TEXT_SECONDARY).lines(1)))
+            .child(text(label, font(10.0, *TEXT_TERTIARY).lines(1)))
+            .child(text(value, bold(22.0, if hi { *ACCENT } else { *TEXT }).lines(1)))
+            .child(text(sub_label, font(11.0, *TEXT_SECONDARY).lines(1)))
     };
 
     let top_metrics = if wide {
@@ -2035,8 +2035,8 @@ fn build_full_stats_screen<'a>(
                         .w_full()
                         .justify_between()
                         .align_center()
-                        .child(text(label, font(11.5, TEXT_SECONDARY).lines(1)))
-                        .child(text(right_val, bold(11.5, TEXT).lines(1))),
+                        .child(text(label, font(11.5, *TEXT_SECONDARY).lines(1)))
+                        .child(text(right_val, bold(11.5, *TEXT).lines(1))),
                 )
                 .child(
                     row()
@@ -2057,11 +2057,11 @@ fn build_full_stats_screen<'a>(
                 .justify_center()
                 .radius(10.0)
                 .bg(Color::WHITE.with_alpha(0.035))
-                .stroke(1.0, BORDER_SUBTLE)
+                .stroke(1.0, *BORDER_SUBTLE)
                 .pad(6.0, 10.0, 6.0, 10.0)
                 .gap(1.0)
-                .child(text(k, font(9.0, TEXT_TERTIARY).lines(1)))
-                .child(text(v, bold(12.5, TEXT).lines(1)))
+                .child(text(k, font(9.0, *TEXT_TERTIARY).lines(1)))
+                .child(text(v, bold(12.5, *TEXT).lines(1)))
         };
         let comp = a.avg_completion_pct.unwrap_or(0.0);
         let short_s = a.shortest.as_ref().map(|(_, d)| clock(*d)).unwrap_or_else(|| "—".into());
@@ -2073,7 +2073,7 @@ fn build_full_stats_screen<'a>(
             .no_shrink()
             .radius(CARD_RADIUS)
             .bg(SURFACE.with_alpha(0.88))
-            .stroke(1.0, BORDER_SUBTLE)
+            .stroke(1.0, *BORDER_SUBTLE)
             .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
             .justify_between()
             .child(
@@ -2081,14 +2081,14 @@ fn build_full_stats_screen<'a>(
                     .w_full()
                     .align_center()
                     .justify_between()
-                    .child(text("Playlist Vitals", bold(14.0, TEXT)))
-                    .child(text(format!("{} tracks", a.total_tracks), font(11.0, TEXT_TERTIARY))),
+                    .child(text("Playlist Vitals", bold(14.0, *TEXT)))
+                    .child(text(format!("{} tracks", a.total_tracks), font(11.0, *TEXT_TERTIARY))),
             )
             .child(
                 col()
                     .w_full()
                     .gap(11.0)
-                    .child(gauge("Coverage", format!("{}/{} ({}%)", a.played_count, a.total_tracks, a.coverage_pct), a.coverage_pct as f32 / 100.0, ACCENT))
+                    .child(gauge("Coverage", format!("{}/{} ({}%)", a.played_count, a.total_tracks, a.coverage_pct), a.coverage_pct as f32 / 100.0, *ACCENT))
                     .child(gauge("Artist diversity", format!("{} ({:.0}%)", a.unique_artists, a.artist_diversity_pct), a.artist_diversity_pct / 100.0, Color::hex(0x64d2ff)))
                     .child(gauge("Avg completion", format!("{comp:.0}%"), comp / 100.0, Color::hex(0x30d158)))
                     .child(gauge("Liked ratio", format!("{} ({}%)", a.liked_count, a.liked_pct), a.liked_pct as f32 / 100.0, Color::hex(0xff6b81))),
@@ -2149,7 +2149,7 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .justify_between()
         .child(
@@ -2158,8 +2158,8 @@ fn build_full_stats_screen<'a>(
                 .align_center()
                 .justify_between()
                 .gap(8.0)
-                .child(text("Last 14 Days", bold(14.0, TEXT)))
-                .child(text(bar_readout, bold(11.5, ACCENT).lines(1))),
+                .child(text("Last 14 Days", bold(14.0, *TEXT)))
+                .child(text(bar_readout, bold(11.5, *ACCENT).lines(1))),
         )
         .child(bars_row)
         .child(
@@ -2167,8 +2167,8 @@ fn build_full_stats_screen<'a>(
                 .w_full()
                 .justify_between()
                 .align_center()
-                .child(text(format!("{} active days · {:.1} avg/day", a.active_days, a.avg_plays_per_active_day), font(11.0, TEXT_SECONDARY).lines(1)))
-                .child(text(format!("Last {last_str} · Since {created_str}"), font(11.0, TEXT_TERTIARY).lines(1))),
+                .child(text(format!("{} active days · {:.1} avg/day", a.active_days, a.avg_plays_per_active_day), font(11.0, *TEXT_SECONDARY).lines(1)))
+                .child(text(format!("Last {last_str} · Since {created_str}"), font(11.0, *TEXT_TERTIARY).lines(1))),
         );
 
     // Full-width interactive 16-week Listening Activity Heatmap (zero empty right space!)
@@ -2207,7 +2207,7 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .gap(12.0)
         .child(
@@ -2217,17 +2217,17 @@ fn build_full_stats_screen<'a>(
                 .justify_between()
                 .gap(8.0)
                 .wrap()
-                .child(row().gap(10.0).align_center().child(text("Listening Activity (16 Weeks)", bold(14.0, TEXT))).child(text(hm_readout, font(11.5, ACCENT).lines(1))))
+                .child(row().gap(10.0).align_center().child(text("Listening Activity (16 Weeks)", bold(14.0, *TEXT))).child(text(hm_readout, font(11.5, *ACCENT).lines(1))))
                 .child(
                     row()
                         .gap(5.0)
                         .align_center()
-                        .child(text("Less", font(10.5, TEXT_TERTIARY)))
+                        .child(text("Less", font(10.5, *TEXT_TERTIARY)))
                         .child(div().size(10.0, 10.0).radius(3.0).bg(Color::WHITE.with_alpha(0.06)))
                         .child(div().size(10.0, 10.0).radius(3.0).bg(ACCENT.with_alpha(0.32)))
                         .child(div().size(10.0, 10.0).radius(3.0).bg(ACCENT.with_alpha(0.62)))
-                        .child(div().size(10.0, 10.0).radius(3.0).bg(ACCENT))
-                        .child(text("More", font(10.5, TEXT_TERTIARY))),
+                        .child(div().size(10.0, 10.0).radius(3.0).bg(*ACCENT))
+                        .child(text("More", font(10.5, *TEXT_TERTIARY))),
                 ),
         )
         .child(hm_cols);
@@ -2245,7 +2245,7 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .gap(10.0)
         .child(
@@ -2253,7 +2253,7 @@ fn build_full_stats_screen<'a>(
                 .w_full()
                 .align_center()
                 .justify_between()
-                .child(text("Listening Distribution", bold(14.0, TEXT)))
+                .child(text("Listening Distribution", bold(14.0, *TEXT)))
                 .child(text(
                     if d1_lit > 0.2 {
                         format!("Top 1 holds {:.0}% of all plays", a.top1_share_pct)
@@ -2264,7 +2264,7 @@ fn build_full_stats_screen<'a>(
                     } else {
                         "Hover a segment to inspect".into()
                     },
-                    font(11.5, ACCENT).lines(1),
+                    font(11.5, *ACCENT).lines(1),
                 )),
         )
         .child(
@@ -2283,9 +2283,9 @@ fn build_full_stats_screen<'a>(
                 .w_full()
                 .gap(16.0)
                 .wrap()
-                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(ACCENT)).child(text(format!("Top 1: {:.0}%", a.top1_share_pct), font(11.5, TEXT_SECONDARY))))
-                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(Color::hex(0x64d2ff))).child(text(format!("Top 2–5: {:.0}%", top2_5_pct), font(11.5, TEXT_SECONDARY))))
-                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(Color::WHITE.with_alpha(0.28))).child(text(format!("Remaining: {:.0}%", a.rest_share_pct), font(11.5, TEXT_SECONDARY)))),
+                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(*ACCENT)).child(text(format!("Top 1: {:.0}%", a.top1_share_pct), font(11.5, *TEXT_SECONDARY))))
+                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(Color::hex(0x64d2ff))).child(text(format!("Top 2–5: {:.0}%", top2_5_pct), font(11.5, *TEXT_SECONDARY))))
+                .child(row().gap(6.0).align_center().child(div().size(8.0, 8.0).radius(4.0).bg(Color::WHITE.with_alpha(0.28))).child(text(format!("Remaining: {:.0}%", a.rest_share_pct), font(11.5, *TEXT_SECONDARY)))),
         );
 
     // Symmetrical 148px Most Played & Most Skipped cards
@@ -2296,10 +2296,10 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .justify_between()
-        .child(text("Most Played Track", bold(14.0, TEXT)))
+        .child(text("Most Played Track", bold(14.0, *TEXT)))
         .child(match &a.most_played {
             Some(tp) => {
                 let mp_id = id("pl-full-mp");
@@ -2317,19 +2317,19 @@ fn build_full_stats_screen<'a>(
                     .radius(14.0)
                     .align_center()
                     .bg(Color::WHITE.with_alpha(0.04 + 0.06 * lit))
-                    .stroke(1.0, if lit > 0.1 { ACCENT.with_alpha(0.45 * lit) } else { BORDER_SUBTLE })
-                    .child(div().size(56.0, 56.0).no_shrink().radius(10.0).bg(SURFACE_HOVER).clip().child_opt(thumb.map(|t| image(t).size(56.0, 56.0))))
+                    .stroke(1.0, if lit > 0.1 { ACCENT.with_alpha(0.45 * lit) } else { *BORDER_SUBTLE })
+                    .child(div().size(56.0, 56.0).no_shrink().radius(10.0).bg(*SURFACE_HOVER).clip().child_opt(thumb.map(|t| image(t).size(56.0, 56.0))))
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(3.0)
-                            .child(text(tp.song.title.clone(), bold(14.5, TEXT).lines(1)))
-                            .child(text(clean_artist_names(&tp.song), font(12.0, TEXT_SECONDARY).lines(1)))
-                            .child(text(format!("{} plays · {}{comp}", tp.plays, mochy_core::stats::format_short_duration(tp.listen_ms)), bold(11.5, ACCENT).lines(1))),
+                            .child(text(tp.song.title.clone(), bold(14.5, *TEXT).lines(1)))
+                            .child(text(clean_artist_names(&tp.song), font(12.0, *TEXT_SECONDARY).lines(1)))
+                            .child(text(format!("{} plays · {}{comp}", tp.plays, mochy_core::stats::format_short_duration(tp.listen_ms)), bold(11.5, *ACCENT).lines(1))),
                     )
             }
-            None => text("No plays recorded in this playlist yet.", font(12.5, TEXT_TERTIARY)),
+            None => text("No plays recorded in this playlist yet.", font(12.5, *TEXT_TERTIARY)),
         });
 
     let max_skips = a.most_skipped.first().map_or(1, |s| s.skips).max(1) as f32;
@@ -2340,10 +2340,10 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .gap(8.0)
-        .child(text("Most Skipped Tracks", bold(14.0, TEXT)));
+        .child(text("Most Skipped Tracks", bold(14.0, *TEXT)));
     if a.most_skipped.is_empty() {
         skipped_card = skipped_card.child(
             row()
@@ -2364,7 +2364,7 @@ fn build_full_stats_screen<'a>(
                             .w_full()
                             .justify_between()
                             .gap(10.0)
-                            .child(text(sk.song.title.clone(), font(12.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+                            .child(text(sk.song.title.clone(), font(12.0, *TEXT).lines(1)).grow(1.0).min_w(0.0))
                             .child(text(format!("{} skips", sk.skips), bold(11.0, Color::hex(0xff8a80)).lines(1)).no_shrink()),
                     )
                     .child(
@@ -2392,8 +2392,8 @@ fn build_full_stats_screen<'a>(
             .no_shrink()
             .radius(11.0)
             .center()
-            .bg(if active { ACCENT } else { Color::WHITE.with_alpha(0.05 + 0.05 * lit) })
-            .child(text(label, if active { bold(10.0, ACCENT_INK).lines(1) } else { font(10.0, TEXT_SECONDARY).lines(1) }))
+            .bg(if active { *ACCENT } else { Color::WHITE.with_alpha(0.05 + 0.05 * lit) })
+            .child(text(label, if active { bold(10.0, *ACCENT_INK).lines(1) } else { font(10.0, *TEXT_SECONDARY).lines(1) }))
     };
     let artists = a.artists_for(attribution);
     let max_art = artists.first().map(|x| if x.plays_weighted > 0.0 { x.plays_weighted } else { x.unique_tracks as f32 }).unwrap_or(1.0).max(1.0);
@@ -2403,7 +2403,7 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .gap(10.0)
         .child(
@@ -2413,7 +2413,7 @@ fn build_full_stats_screen<'a>(
                 .justify_between()
                 .gap(8.0)
                 .wrap()
-                .child(text("Top Artists", bold(14.0, TEXT)))
+                .child(text("Top Artists", bold(14.0, *TEXT)))
                 .child(
                     row()
                         .gap(4.0)
@@ -2446,10 +2446,10 @@ fn build_full_stats_screen<'a>(
                                 .gap(8.0)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .child(text(format!("#{}", idx + 1), bold(11.5, TEXT_TERTIARY)).no_shrink())
-                                .child(text(ar.name.clone(), font(12.5, TEXT).lines(1)).grow(1.0).min_w(0.0)),
+                                .child(text(format!("#{}", idx + 1), bold(11.5, *TEXT_TERTIARY)).no_shrink())
+                                .child(text(ar.name.clone(), font(12.5, *TEXT).lines(1)).grow(1.0).min_w(0.0)),
                         )
-                        .child(text(label, font(10.5, TEXT_SECONDARY).lines(1)).no_shrink()),
+                        .child(text(label, font(10.5, *TEXT_SECONDARY).lines(1)).no_shrink()),
                 )
                 .child(
                     row()
@@ -2472,10 +2472,10 @@ fn build_full_stats_screen<'a>(
         .no_shrink()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.88))
-        .stroke(1.0, BORDER_SUBTLE)
+        .stroke(1.0, *BORDER_SUBTLE)
         .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
         .gap(10.0)
-        .child(text("Top Albums", bold(14.0, TEXT)));
+        .child(text("Top Albums", bold(14.0, *TEXT)));
     for (idx, al) in a.top_albums.iter().enumerate() {
         let val = if al.plays > 0 { al.plays } else { al.unique_tracks } as f32;
         let frac = (val / max_alb).clamp(0.05, 1.0);
@@ -2495,10 +2495,10 @@ fn build_full_stats_screen<'a>(
                                 .gap(8.0)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .child(text(format!("#{}", idx + 1), bold(11.5, TEXT_TERTIARY)).no_shrink())
-                                .child(text(title_str, font(12.5, TEXT).lines(1)).grow(1.0).min_w(0.0)),
+                                .child(text(format!("#{}", idx + 1), bold(11.5, *TEXT_TERTIARY)).no_shrink())
+                                .child(text(title_str, font(12.5, *TEXT).lines(1)).grow(1.0).min_w(0.0)),
                         )
-                        .child(text(label, font(10.5, TEXT_SECONDARY).lines(1)).no_shrink()),
+                        .child(text(label, font(10.5, *TEXT_SECONDARY).lines(1)).no_shrink()),
                 )
                 .child(
                     row()
@@ -2537,18 +2537,18 @@ fn build_full_stats_screen<'a>(
                 .justify_center()
                 .radius(11.0)
                 .bg(Color::WHITE.with_alpha(0.035))
-                .stroke(1.0, BORDER_SUBTLE)
+                .stroke(1.0, *BORDER_SUBTLE)
                 .pad(8.0, 12.0, 8.0, 12.0)
                 .gap(2.0)
-                .child(text(label, font(9.5, TEXT_TERTIARY).lines(1)))
-                .child(text(val, bold(14.5, TEXT).lines(1)))
+                .child(text(label, font(9.5, *TEXT_TERTIARY).lines(1)))
+                .child(text(val, bold(14.5, *TEXT).lines(1)))
         };
         col()
             .w_full()
             .no_shrink()
             .radius(CARD_RADIUS)
             .bg(SURFACE.with_alpha(0.88))
-            .stroke(1.0, BORDER_SUBTLE)
+            .stroke(1.0, *BORDER_SUBTLE)
             .pad(CARD_PAD, CARD_PAD + 2.0, CARD_PAD, CARD_PAD + 2.0)
             .gap(10.0)
             .child(
@@ -2556,8 +2556,8 @@ fn build_full_stats_screen<'a>(
                     .w_full()
                     .justify_between()
                     .align_center()
-                    .child(text("In-Playlist Activity", bold(14.0, TEXT)))
-                    .child(text(format!("{share}% of plays started here"), bold(11.5, ACCENT))),
+                    .child(text("In-Playlist Activity", bold(14.0, *TEXT)))
+                    .child(text(format!("{share}% of plays started here"), bold(11.5, *ACCENT))),
             )
             .child(
                 row()
@@ -2626,7 +2626,7 @@ fn build_cover<'a>(
         let cell = |covers: &mut Covers<'_>, url: &str| -> El<'a> {
             match covers.get(url, half, half) {
                 Some(tex) => image(tex).size(half, half).no_shrink(),
-                None => div().size(half, half).no_shrink().bg(SURFACE_HOVER),
+                None => div().size(half, half).no_shrink().bg(*SURFACE_HOVER),
             }
         };
         let t0 = cell(covers, collage[0]);
@@ -2638,22 +2638,22 @@ fn build_cover<'a>(
             .no_shrink()
             .radius(16.0)
             .clip()
-            .stroke(1.0, BORDER_SUBTLE)
+            .stroke(1.0, *BORDER_SUBTLE)
             .child(row().size(size, half).child(t0).child(t1))
             .child(row().size(size, half).child(t2).child(t3));
     }
 
     let url = collection.and_then(|c| c.cover.as_deref()).or(fallback_cover);
     match url.and_then(|u| covers.get(u, size, size)) {
-        Some(tex) => image(tex).size(size, size).no_shrink().radius(16.0).stroke(1.0, BORDER_SUBTLE),
+        Some(tex) => image(tex).size(size, size).no_shrink().radius(16.0).stroke(1.0, *BORDER_SUBTLE),
         None => row()
             .size(size, size)
             .no_shrink()
             .radius(16.0)
             .center()
-            .bg(SURFACE_HOVER)
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("music", 36.0, TEXT_SECONDARY)),
+            .bg(*SURFACE_HOVER)
+            .stroke(1.0, *BORDER_SUBTLE)
+            .child(icon("music", 36.0, *TEXT_SECONDARY)),
     }
 }
 
@@ -2740,7 +2740,7 @@ fn build_grouped_scroll<'a>(
                 .w_full()
                 .h(140.0)
                 .center()
-                .child(text("Loading…", font(13.0, TEXT_SECONDARY))),
+                .child(text("Loading…", font(13.0, *TEXT_SECONDARY))),
         );
     }
     if let Some(Err(message)) = loaded {
@@ -2750,7 +2750,7 @@ fn build_grouped_scroll<'a>(
                 .pad(36.0, 20.0, 36.0, 20.0)
                 .align_center()
                 .gap(12.0)
-                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)))
+                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, *TEXT_SECONDARY)))
                 .child(
                     row()
                         .id(id("pl-retry"))
@@ -2758,8 +2758,8 @@ fn build_grouped_scroll<'a>(
                         .px(18.0)
                         .radius(18.0)
                         .center()
-                        .bg(ACCENT)
-                        .child(text("Try again", bold(13.0, ACCENT_INK))),
+                        .bg(*ACCENT)
+                        .child(text("Try again", bold(13.0, *ACCENT_INK))),
                 ),
         );
     }
@@ -2770,9 +2770,9 @@ fn build_grouped_scroll<'a>(
                 .pad(56.0, 24.0, 56.0, 24.0)
                 .align_center()
                 .gap(8.0)
-                .child(icon(if by_artist { "artist" } else { "album" }, 32.0, TEXT_TERTIARY))
-                .child(text(if !query.is_empty() || filter != 0 { "No matching items" } else if by_artist { "No artists yet" } else { "No albums yet" }, bold(15.5, TEXT)))
-                .child(text("Tracks in this playlist will be grouped here.", font(13.0, TEXT_SECONDARY))),
+                .child(icon(if by_artist { "artist" } else { "album" }, 32.0, *TEXT_TERTIARY))
+                .child(text(if !query.is_empty() || filter != 0 { "No matching items" } else if by_artist { "No artists yet" } else { "No albums yet" }, bold(15.5, *TEXT)))
+                .child(text("Tracks in this playlist will be grouped here.", font(13.0, *TEXT_SECONDARY))),
         );
     }
 
@@ -2927,12 +2927,12 @@ fn build_grouped_scroll<'a>(
                         .no_shrink()
                         .center()
                         .bg(Color::WHITE.with_alpha(0.06))
-                        .child(icon("artist", if compact { 14.0 } else { 20.0 }, TEXT_TERTIARY)),
+                        .child(icon("artist", if compact { 14.0 } else { 20.0 }, *TEXT_TERTIARY)),
                 }
             } else {
                 let inner_art = match g.cover.as_deref().and_then(|u| covers.get(u, art_sz, art_sz)) {
                     Some(img) => image(img).size(art_sz, art_sz),
-                    None => row().size(art_sz, art_sz).center().bg(Color::WHITE.with_alpha(0.05)).child(icon("album", 14.0, TEXT_TERTIARY)),
+                    None => row().size(art_sz, art_sz).center().bg(Color::WHITE.with_alpha(0.05)).child(icon("album", 14.0, *TEXT_TERTIARY)),
                 };
                 build_cd_thumb(art_sz, inner_art)
             };
@@ -2962,10 +2962,10 @@ fn build_grouped_scroll<'a>(
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.0)
-                            .child(text(g.title.clone(), bold(if compact { 12.5 } else { 14.0 }, TEXT).lines(1)))
-                            .child(text(meta_line, font(if compact { 11.0 } else { 12.0 }, TEXT_SECONDARY).lines(1))),
+                            .child(text(g.title.clone(), bold(if compact { 12.5 } else { 14.0 }, *TEXT).lines(1)))
+                            .child(text(meta_line, font(if compact { 11.0 } else { 12.0 }, *TEXT_SECONDARY).lines(1))),
                     )
-                    .child(text(count_lbl, font(11.5, TEXT_TERTIARY)).no_shrink())
+                    .child(text(count_lbl, font(11.5, *TEXT_TERTIARY)).no_shrink())
                     .child_if(lit > 0.08, || {
                         row()
                             .id(play_badge_id)
@@ -2973,8 +2973,8 @@ fn build_grouped_scroll<'a>(
                             .no_shrink()
                             .radius(14.0)
                             .center()
-                            .bg(ACCENT)
-                            .child(icon("play", 11.0, ACCENT_INK))
+                            .bg(*ACCENT)
+                            .child(icon("play", 11.0, *ACCENT_INK))
                     }),
             );
         }
@@ -3055,13 +3055,13 @@ fn build_grouped_scroll<'a>(
                         .no_shrink()
                         .center()
                         .bg(Color::WHITE.with_alpha(0.06))
-                        .child(icon("artist", 26.0, TEXT_TERTIARY)),
+                        .child(icon("artist", 26.0, *TEXT_TERTIARY)),
                 }
             } else {
                 let d = item_w.min(art_h);
                 let inner_art = match g.cover.as_deref().and_then(|u| covers.get(u, d, d)) {
                     Some(img) => image(img).size(d, d),
-                    None => row().size(d, d).center().bg(Color::WHITE.with_alpha(0.05)).child(icon("album", 26.0, TEXT_TERTIARY)),
+                    None => row().size(d, d).center().bg(Color::WHITE.with_alpha(0.05)).child(icon("album", 26.0, *TEXT_TERTIARY)),
                 };
                 build_cd_thumb(d, inner_art)
             };
@@ -3093,7 +3093,7 @@ fn build_grouped_scroll<'a>(
                         .radius(if by_artist { 18.0 } else { 15.0 })
                         .center()
                         .bg(ACCENT.with_alpha(lit.clamp(0.0, 1.0)))
-                        .child(icon("play", if by_artist { 14.0 } else { 12.0 }, ACCENT_INK))
+                        .child(icon("play", if by_artist { 14.0 } else { 12.0 }, *ACCENT_INK))
                 })
                 .child_if(pinterest && lit > 0.05, || {
                     let hpad = (item_w * 0.12).clamp(12.0, 26.0);
@@ -3111,7 +3111,7 @@ fn build_grouped_scroll<'a>(
                                 .radius(19.0)
                                 .center()
                                 .bg(ACCENT.with_alpha(lit.clamp(0.0, 1.0)))
-                                .child(icon("play", 14.0, ACCENT_INK)),
+                                .child(icon("play", 14.0, *ACCENT_INK)),
                         )
                         .child(
                             text(g.title.clone(), bold(13.5, Color::WHITE.with_alpha(lit.clamp(0.0, 1.0))).lines(2))
@@ -3137,8 +3137,8 @@ fn build_grouped_scroll<'a>(
                         col()
                             .w_full()
                             .gap(1.0)
-                            .child(text(g.title.clone(), bold(12.0, TEXT).lines(1)))
-                            .child(text(meta_line, font(10.5, TEXT_SECONDARY).lines(1))),
+                            .child(text(g.title.clone(), bold(12.0, *TEXT).lines(1)))
+                            .child(text(meta_line, font(10.5, *TEXT_SECONDARY).lines(1))),
                     )
             };
             tr = tr.child(card);
@@ -3237,7 +3237,7 @@ fn build_masonry_scroll<'a>(
                 .pad(36.0, 20.0, 36.0, 20.0)
                 .align_center()
                 .gap(12.0)
-                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)))
+                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, *TEXT_SECONDARY)))
                 .child(
                     row()
                         .id(id("pl-retry"))
@@ -3245,8 +3245,8 @@ fn build_masonry_scroll<'a>(
                         .px(18.0)
                         .radius(18.0)
                         .center()
-                        .bg(ACCENT)
-                        .child(text("Try again", bold(13.0, ACCENT_INK))),
+                        .bg(*ACCENT)
+                        .child(text("Try again", bold(13.0, *ACCENT_INK))),
                 ),
         ),
         Some(Ok(collection)) => {
@@ -3266,9 +3266,9 @@ fn build_masonry_scroll<'a>(
                         .pad(56.0, 24.0, 56.0, 24.0)
                         .align_center()
                         .gap(8.0)
-                        .child(icon("music", 32.0, TEXT_TERTIARY))
-                        .child(text(heading, bold(15.5, TEXT)))
-                        .child(text(body, font(13.0, TEXT_SECONDARY))),
+                        .child(icon("music", 32.0, *TEXT_TERTIARY))
+                        .child(text(heading, bold(15.5, *TEXT)))
+                        .child(text(body, font(13.0, *TEXT_SECONDARY))),
                 );
             }
 
@@ -3381,11 +3381,11 @@ fn build_masonry_scroll<'a>(
                         .no_shrink()
                         .radius(if pinterest { 16.0 } else { 14.0 })
                         .clip()
-                        .bg(SURFACE_HOVER)
+                        .bg(*SURFACE_HOVER)
                         .child_opt(tex.map(|t| image(t).size(side, side).offset(off_x, off_y)));
 
                     if selecting && is_checked {
-                        art = art.stroke(2.0, ACCENT);
+                        art = art.stroke(2.0, *ACCENT);
                     } else if current {
                         art = art.stroke(2.0, ACCENT.with_alpha(0.85));
                     } else if !pinterest && lit > 0.05 {
@@ -3399,9 +3399,9 @@ fn build_masonry_scroll<'a>(
                                 .size(22.0, 22.0)
                                 .radius(7.0)
                                 .center()
-                                .bg(if is_checked { ACCENT } else { Color::BLACK.with_alpha(0.55) })
-                                .stroke(1.5, if is_checked { ACCENT } else { Color::WHITE.with_alpha(0.8) })
-                                .child_if(is_checked, || icon("check", 12.0, ACCENT_INK))
+                                .bg(if is_checked { *ACCENT } else { Color::BLACK.with_alpha(0.55) })
+                                .stroke(1.5, if is_checked { *ACCENT } else { Color::WHITE.with_alpha(0.8) })
+                                .child_if(is_checked, || icon("check", 12.0, *ACCENT_INK))
                         })
                         .child_if(!selecting && (current || lit > 0.04), || {
                             let overlay_alpha = if current { 0.90 } else { lit };
@@ -3417,7 +3417,7 @@ fn build_masonry_scroll<'a>(
                                         .radius(15.0)
                                         .center()
                                         .bg(Color::BLACK.with_alpha(0.55 + 0.25 * like_lit))
-                                        .child(icon(if liked { "heartFilled" } else { "heart" }, 13.5, if liked { ACCENT } else { Color::WHITE })),
+                                        .child(icon(if liked { "heartFilled" } else { "heart" }, 13.5, if liked { *ACCENT } else { Color::WHITE })),
                                 )
                                 .child(
                                     div()
@@ -3428,9 +3428,9 @@ fn build_masonry_scroll<'a>(
                                                 .size(40.0, 40.0)
                                                 .radius(20.0)
                                                 .center()
-                                                .bg(if current { ACCENT } else { Color::WHITE.with_alpha(0.92) })
+                                                .bg(if current { *ACCENT } else { Color::WHITE.with_alpha(0.92) })
                                                 .shadow(4.0, 14.0, Color::BLACK.with_alpha(0.45))
-                                                .child(icon(if current && sounding { "pause" } else { "play" }, 15.0, if current { ACCENT_INK } else { Color::BLACK })),
+                                                .child(icon(if current && sounding { "pause" } else { "play" }, 15.0, if current { *ACCENT_INK } else { Color::BLACK })),
                                         ),
                                 )
                                 .child_if(pinterest, || {
@@ -3445,7 +3445,7 @@ fn build_masonry_scroll<'a>(
                                                 .justify_between()
                                                 .gap(6.0)
                                                 .child(text(clean_artist_names(song), font(10.5, Color::WHITE.with_alpha(0.82)).lines(1)).grow(1.0).min_w(0.0))
-                                                .child_if(!listen_label.is_empty(), || text(listen_label.clone(), bold(10.5, ACCENT).lines(1)).no_shrink()),
+                                                .child_if(!listen_label.is_empty(), || text(listen_label.clone(), bold(10.5, *ACCENT).lines(1)).no_shrink()),
                                         )
                                 })
                         });
@@ -3465,7 +3465,7 @@ fn build_masonry_scroll<'a>(
                                     .radius(9.0)
                                     .center()
                                     .bg(SURFACE_HOVER.with_alpha(more_lit * 0.85))
-                                    .child(icon("more", 13.5, TEXT_TERTIARY.lerp(TEXT, lit.max(more_lit)))),
+                                    .child(icon("more", 13.5, TEXT_TERTIARY.lerp(*TEXT, lit.max(more_lit)))),
                             );
                         col().w(item_w).no_shrink().child(art).child(dots)
                     } else {
@@ -3492,8 +3492,8 @@ fn build_masonry_scroll<'a>(
                                             .grow(1.0)
                                             .min_w(0.0)
                                             .gap(2.0)
-                                            .child(text_raw(song.title.as_str(), bold(11.5, if current { ACCENT } else { TEXT }).lines(1)))
-                                            .child(text(sub_line, font(10.0, TEXT_TERTIARY).lines(1))),
+                                            .child(text_raw(song.title.as_str(), bold(11.5, if current { *ACCENT } else { *TEXT }).lines(1)))
+                                            .child(text(sub_line, font(10.0, *TEXT_TERTIARY).lines(1))),
                                     )
                                     .child(
                                         row()
@@ -3504,7 +3504,7 @@ fn build_masonry_scroll<'a>(
                                             .center()
                                             .bg(SURFACE_HOVER.with_alpha(more_lit * 0.85))
                                             .opacity(if lit > 0.05 { 1.0 } else { 0.45 })
-                                            .child(icon("more", 12.0, TEXT_TERTIARY.lerp(TEXT, lit.max(more_lit)))),
+                                            .child(icon("more", 12.0, TEXT_TERTIARY.lerp(*TEXT, lit.max(more_lit)))),
                                     ),
                             )
                     };
@@ -3533,7 +3533,7 @@ fn build_masonry_scroll<'a>(
                 }
                 let out = scroll.child(grid);
                 if loading_more {
-                    out.child(row().w_full().h(44.0).center().child(text("Loading more tracks…", font(12.5, TEXT_TERTIARY))))
+                    out.child(row().w_full().h(44.0).center().child(text("Loading more tracks…", font(12.5, *TEXT_TERTIARY))))
                 } else {
                     out
                 }
@@ -3623,7 +3623,7 @@ fn build_tracks_scroll<'a>(
                 .pad(36.0, 20.0, 36.0, 20.0)
                 .align_center()
                 .gap(12.0)
-                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)))
+                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, *TEXT_SECONDARY)))
                 .child(
                     row()
                         .id(id("pl-retry"))
@@ -3631,8 +3631,8 @@ fn build_tracks_scroll<'a>(
                         .px(18.0)
                         .radius(18.0)
                         .center()
-                        .bg(ACCENT)
-                        .child(text("Try again", bold(13.0, ACCENT_INK))),
+                        .bg(*ACCENT)
+                        .child(text("Try again", bold(13.0, *ACCENT_INK))),
                 ),
         ),
         Some(Ok(collection)) => {
@@ -3653,9 +3653,9 @@ fn build_tracks_scroll<'a>(
                         .pad(56.0, 24.0, 56.0, 24.0)
                         .align_center()
                         .gap(8.0)
-                        .child(icon("music", 32.0, TEXT_TERTIARY))
-                        .child(text(heading, bold(15.5, TEXT)))
-                        .child(text(body, font(13.0, TEXT_SECONDARY))),
+                        .child(icon("music", 32.0, *TEXT_TERTIARY))
+                        .child(text(heading, bold(15.5, *TEXT)))
+                        .child(text(body, font(13.0, *TEXT_SECONDARY))),
                 );
             }
 
@@ -3718,7 +3718,7 @@ fn build_tracks_scroll<'a>(
                     .size(thumb_sz, thumb_sz)
                     .no_shrink()
                     .radius(if compact { 8.0 } else { 10.0 })
-                    .bg(SURFACE_HOVER)
+                    .bg(*SURFACE_HOVER)
                     .clip()
                     .child_opt(thumb.map(|t| image(t).size(thumb_sz, thumb_sz)))
                     .child_if(show_overlay, || {
@@ -3726,7 +3726,7 @@ fn build_tracks_scroll<'a>(
                             .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                             .center()
                             .bg(Color::BLACK.with_alpha(if current { 0.58 } else { 0.45 * lit }))
-                            .child(icon(if current && sounding { "volume" } else { "play" }, if compact { 14.0 } else { 15.0 }, TEXT))
+                            .child(icon(if current && sounding { "volume" } else { "play" }, if compact { 14.0 } else { 15.0 }, *TEXT))
                     });
 
                 let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty());
@@ -3738,7 +3738,7 @@ fn build_tracks_scroll<'a>(
                 let row_bg = if selecting && is_checked {
                     ACCENT.with_alpha(0.14)
                 } else if current {
-                    PILL_ACTIVE
+                    *PILL_ACTIVE
                 } else {
                     SURFACE_HOVER.with_alpha(lit * 0.72)
                 };
@@ -3763,9 +3763,9 @@ fn build_tracks_scroll<'a>(
                                     .size(20.0, 20.0)
                                     .radius(6.0)
                                     .center()
-                                    .bg(if is_checked { ACCENT } else { Color::TRANSPARENT })
-                                    .stroke(1.5, if is_checked { ACCENT } else { TEXT_TERTIARY })
-                                    .child_if(is_checked, || icon("check", 12.0, ACCENT_INK)),
+                                    .bg(if is_checked { *ACCENT } else { Color::TRANSPARENT })
+                                    .stroke(1.5, if is_checked { *ACCENT } else { *TEXT_TERTIARY })
+                                    .child_if(is_checked, || icon("check", 12.0, *ACCENT_INK)),
                             )
                     })
                     .child(art)
@@ -3774,8 +3774,8 @@ fn build_tracks_scroll<'a>(
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.5)
-                            .child(text_raw(song.title.as_str(), bold(title_sz, if current { ACCENT } else { TEXT }).lines(1)))
-                            .child(text(subtitle, font(sub_sz, TEXT_SECONDARY).lines(1))),
+                            .child(text_raw(song.title.as_str(), bold(title_sz, if current { *ACCENT } else { *TEXT }).lines(1)))
+                            .child(text(subtitle, font(sub_sz, *TEXT_SECONDARY).lines(1))),
                     );
 
                 if !selecting {
@@ -3788,7 +3788,7 @@ fn build_tracks_scroll<'a>(
                         .center()
                         .opacity(if liked { 1.0 } else { lit })
                         .bg(SURFACE_HOVER.with_alpha(like_lit))
-                        .child(icon(if liked { "heartFilled" } else { "heart" }, 14.5, if liked { ACCENT } else { TEXT_SECONDARY.lerp(TEXT, like_lit) }));
+                        .child(icon(if liked { "heartFilled" } else { "heart" }, 14.5, if liked { *ACCENT } else { TEXT_SECONDARY.lerp(*TEXT, like_lit) }));
                     let more_btn = row()
                         .id(more)
                         .w(MORE_W)
@@ -3798,11 +3798,11 @@ fn build_tracks_scroll<'a>(
                         .center()
                         .opacity(if lit > 0.02 { lit } else { 0.0 })
                         .bg(SURFACE_HOVER.with_alpha(more_lit))
-                        .child(icon("more", 14.5, TEXT_SECONDARY.lerp(TEXT, more_lit)));
+                        .child(icon("more", 14.5, TEXT_SECONDARY.lerp(*TEXT, more_lit)));
                     line = line.child(like_btn).child(more_btn);
                 }
 
-                line = line.child(text(song.duration.map(clock).unwrap_or_default(), font(12.0, TEXT_TERTIARY).lines(1)).w(TIME_W).no_shrink());
+                line = line.child(text(song.duration.map(clock).unwrap_or_default(), font(12.0, *TEXT_TERTIARY).lines(1)).w(TIME_W).no_shrink());
 
                 if can_reorder {
                     let grip = id_at("collection-grip", src_i);
@@ -3817,7 +3817,7 @@ fn build_tracks_scroll<'a>(
                             .center()
                             .opacity(if lit > 0.02 { 0.85 } else { 0.22 })
                             .bg(SURFACE_HOVER.with_alpha(grip_lit))
-                            .child(icon("list", 14.0, TEXT_TERTIARY.lerp(TEXT, lit.max(grip_lit)))),
+                            .child(icon("list", 14.0, TEXT_TERTIARY.lerp(*TEXT, lit.max(grip_lit)))),
                     );
                     let shift = ui.reorder_shift(drag, src_i, id(&song.id), stride);
                     if drag.lifts(src_i) {
@@ -3838,7 +3838,7 @@ fn build_tracks_scroll<'a>(
                         .w_full()
                         .h(44.0)
                         .center()
-                        .child(text("Loading more tracks…", font(12.5, TEXT_TERTIARY))),
+                        .child(text("Loading more tracks…", font(12.5, *TEXT_TERTIARY))),
                 );
             }
             list

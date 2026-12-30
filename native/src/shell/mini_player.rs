@@ -622,7 +622,7 @@ fn draw_notch_content<'a>(
             .radius(6.0)
             .center()
             .bg(Color::rgba(255.0 / 255.0, 255.0 / 255.0, 255.0 / 255.0, 0.08))
-            .child(icon("music", 11.0, TEXT_SECONDARY)),
+            .child(icon("music", 11.0, *TEXT_SECONDARY)),
     );
 
     let fallback = match &song {
@@ -714,7 +714,7 @@ fn draw_notch_content<'a>(
     lyric_motion.prev_text = current_text;
 
     let playing = shell.playing();
-    let eq_color = if playing { ACCENT } else { Color::WHITE.with_alpha(0.38) };
+    let eq_color = if playing { *ACCENT } else { Color::WHITE.with_alpha(0.38) };
 
     row()
         .w_full()
@@ -1030,7 +1030,7 @@ fn top_bar<'a>(ui: &mut Ui, pinned: bool, docked_notch: bool) -> El<'a> {
     let pin_id = id("mini-pin");
     let pin_lit = hover(ui, pin_id);
     let pin_press = bounce(ui, pin_id, 1.0, 0.88);
-    let pin_color = if pinned { ACCENT } else { Color::WHITE.with_alpha(0.70 + 0.30 * pin_lit) };
+    let pin_color = if pinned { *ACCENT } else { Color::WHITE.with_alpha(0.70 + 0.30 * pin_lit) };
     let pin_bg = if pinned {
         ACCENT.with_alpha(0.18 + 0.08 * pin_lit)
     } else {
@@ -1048,7 +1048,7 @@ fn top_bar<'a>(ui: &mut Ui, pinned: bool, docked_notch: bool) -> El<'a> {
     let notch_id = id("mini-notch");
     let notch_lit = hover(ui, notch_id);
     let notch_press = bounce(ui, notch_id, 1.0, 0.88);
-    let notch_color = if docked_notch { ACCENT } else { Color::WHITE.with_alpha(0.70 + 0.30 * notch_lit) };
+    let notch_color = if docked_notch { *ACCENT } else { Color::WHITE.with_alpha(0.70 + 0.30 * notch_lit) };
     let notch_bg = if docked_notch {
         ACCENT.with_alpha(0.18 + 0.08 * notch_lit)
     } else {
@@ -1166,14 +1166,14 @@ fn left_vertical_deck<'a>(
         icon(
             if liked { "heartFilled" } else { "heart" },
             12.0,
-            if liked { ACCENT } else { Color::WHITE.with_alpha(0.75) },
+            if liked { *ACCENT } else { Color::WHITE.with_alpha(0.75) },
         )
     });
     let add_btn = mini_icon_btn(ui, id("mini-add-to"), 23.0, |_ui, _me| {
         icon(
             "playlistAdd",
             12.0,
-            if stats_state.show_add_menu { ACCENT } else { Color::WHITE.with_alpha(0.78) },
+            if stats_state.show_add_menu { *ACCENT } else { Color::WHITE.with_alpha(0.78) },
         )
     });
     let prev_btn = mini_icon_btn(ui, id("mini-prev"), 24.0, |ui, me| {
@@ -1197,13 +1197,13 @@ fn left_vertical_deck<'a>(
     let repeat_icon = if shell.repeat == 1 { "repeatOne" } else { "repeat" };
     let repeat_on = shell.repeat != 0;
     let repeat_btn = mini_icon_btn(ui, id("mini-repeat-ctrl"), 23.0, |_ui, _me| {
-        icon(repeat_icon, 12.0, if repeat_on { ACCENT } else { Color::WHITE.with_alpha(0.72) })
+        icon(repeat_icon, 12.0, if repeat_on { *ACCENT } else { Color::WHITE.with_alpha(0.72) })
     });
     let mute_btn = mini_icon_btn(ui, id("mini-mute"), 23.0, |_ui, _me| {
         icon(
             if muted { "mute" } else { "volume" },
             12.0,
-            if muted { ACCENT } else { Color::WHITE.with_alpha(0.78) },
+            if muted { *ACCENT } else { Color::WHITE.with_alpha(0.78) },
         )
     });
 
@@ -1251,11 +1251,11 @@ fn left_vertical_deck<'a>(
                                 div()
                                     .absolute(Some(0.0), None, Some(0.0), Some(0.0))
                                     .w_pct(vol_level)
-                                    .bg(ACCENT),
+                                    .bg(*ACCENT),
                             ),
                     ),
             )
-            .child(text_raw(format!("{pct}%"), font(10.0, TEXT_SECONDARY).lines(1)))
+            .child(text_raw(format!("{pct}%"), font(10.0, *TEXT_SECONDARY).lines(1)))
     } else {
         row().w_full().h(0.0).no_shrink()
     };
@@ -1272,7 +1272,7 @@ fn left_vertical_deck<'a>(
             .radius(corner)
             .center()
             .bg(Color::rgba(255.0 / 255.0, 255.0 / 255.0, 255.0 / 255.0, 0.06))
-            .child(icon("music", 24.0, TEXT_SECONDARY)),
+            .child(icon("music", 24.0, *TEXT_SECONDARY)),
     );
     let song = shell.current.clone();
     // real all-time song listening stats from Mochy's library snapshot
@@ -1362,7 +1362,7 @@ fn left_vertical_deck<'a>(
         .scale(qs_press)
         .center()
         .gap(1.0)
-        .child(text_raw(qs_label.to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(qs_label.to_string(), font(8.0, *TEXT_TERTIARY).lines(1).align(Align::Center)))
         .child(text_raw(qs_val, bold(11.0, Color::WHITE.with_alpha(0.92)).lines(1).align(Align::Center)));
 
     let pt_id = id("mini-stat-plays-time");
@@ -1380,7 +1380,7 @@ fn left_vertical_deck<'a>(
         .scale(pt_press)
         .center()
         .gap(1.0)
-        .child(text_raw(pt_label.to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(pt_label.to_string(), font(8.0, *TEXT_TERTIARY).lines(1).align(Align::Center)))
         .child(text_raw(pt_val, bold(11.0, Color::WHITE.with_alpha(0.92)).lines(1).align(Align::Center)));
 
     let src_id = id("mini-stat-src");
@@ -1399,8 +1399,8 @@ fn left_vertical_deck<'a>(
         .scale(src_press)
         .center()
         .gap(1.0)
-        .child(text_raw("SRC".to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
-        .child(text_raw(source_lbl.to_string(), bold(11.0, if src_accent { ACCENT } else { Color::WHITE.with_alpha(0.90) }).lines(1).align(Align::Center)));
+        .child(text_raw("SRC".to_string(), font(8.0, *TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(source_lbl.to_string(), bold(11.0, if src_accent { *ACCENT } else { Color::WHITE.with_alpha(0.90) }).lines(1).align(Align::Center)));
 
     let rs_id = id("mini-stat-rank-score");
     let rs_lit = hover(ui, rs_id);
@@ -1417,8 +1417,8 @@ fn left_vertical_deck<'a>(
         .scale(rs_press)
         .center()
         .gap(1.0)
-        .child(text_raw(rs_label.to_string(), font(8.0, TEXT_TERTIARY).lines(1).align(Align::Center)))
-        .child(text_raw(rs_val, bold(11.0, ACCENT).lines(1).align(Align::Center)));
+        .child(text_raw(rs_label.to_string(), font(8.0, *TEXT_TERTIARY).lines(1).align(Align::Center)))
+        .child(text_raw(rs_val, bold(11.0, *ACCENT).lines(1).align(Align::Center)));
 
     let left_stats = col()
         .w(stat_col_w)
@@ -1486,8 +1486,8 @@ fn left_vertical_deck<'a>(
         .gap(1.0)
         .bg(Color::WHITE.with_alpha(0.07 * info_lit))
         .scale(info_press)
-        .child(text_raw(title, bold(12.5, TEXT).lines(1).align(Align::Center)))
-        .child(text_raw(subtitle, font(10.5, TEXT_SECONDARY).lines(1).align(Align::Center)));
+        .child(text_raw(title, bold(12.5, *TEXT).lines(1).align(Align::Center)))
+        .child(text_raw(subtitle, font(10.5, *TEXT_SECONDARY).lines(1).align(Align::Center)));
 
     bento_card()
         .w(left_w)
@@ -1509,11 +1509,11 @@ fn mini_src_menu<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
         .no_shrink()
         .align_center()
         .justify_between()
-        .child(text_raw("Stream options".to_string(), bold(11.0, TEXT_SECONDARY).lines(1)))
+        .child(text_raw("Stream options".to_string(), bold(11.0, *TEXT_SECONDARY).lines(1)))
         .child(q_action_btn(ui, id("mini-src-close"), "winClose", Color::WHITE.with_alpha(0.75)));
 
-    let mono_on = shell.modules.mono_enabled();
-    let cur_mq = shell.modules.mono_stream_quality();
+    let mono_on = true;
+    let cur_mq = mochy_core::monochrome::Quality::Lossless;
     let cur_aq = shell.settings.audio_quality.as_str();
 
     // Monochrome section with Lossless / High / Low inside
@@ -1538,7 +1538,7 @@ fn mini_src_menu<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
                 .py(3.5)
                 .radius(6.0)
                 .bg(if on { ACCENT.with_alpha(0.28) } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) })
-                .child(text_raw(label.to_string(), bold(10.0, if on { ACCENT } else { TEXT }).lines(1))),
+                .child(text_raw(label.to_string(), bold(10.0, if on { *ACCENT } else { *TEXT }).lines(1))),
         );
     }
     let mono_card = col()
@@ -1559,8 +1559,8 @@ fn mini_src_menu<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
                 .w_full()
                 .justify_between()
                 .align_center()
-                .child(text_raw("Monochrome".to_string(), bold(11.0, if mono_on { Color::WHITE } else { TEXT_SECONDARY }).lines(1)))
-                .child(text_raw(if mono_on { "ACTIVE" } else { "OFF" }.to_string(), bold(9.0, if mono_on { ACCENT } else { TEXT_TERTIARY }).lines(1))),
+                .child(text_raw("Monochrome".to_string(), bold(11.0, if mono_on { Color::WHITE } else { *TEXT_SECONDARY }).lines(1)))
+                .child(text_raw(if mono_on { "ACTIVE" } else { "OFF" }.to_string(), bold(9.0, if mono_on { *ACCENT } else { *TEXT_TERTIARY }).lines(1))),
         )
         .child(mq_pills);
 
@@ -1580,7 +1580,7 @@ fn mini_src_menu<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
                 .py(3.5)
                 .radius(6.0)
                 .bg(if on { ACCENT.with_alpha(0.28) } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) })
-                .child(text_raw(label.to_string(), bold(10.0, if on { ACCENT } else { TEXT }).lines(1))),
+                .child(text_raw(label.to_string(), bold(10.0, if on { *ACCENT } else { *TEXT }).lines(1))),
         );
     }
     let yt_card = col()
@@ -1601,8 +1601,8 @@ fn mini_src_menu<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
                 .w_full()
                 .justify_between()
                 .align_center()
-                .child(text_raw("YouTube Music".to_string(), bold(11.0, if yt_active { Color::WHITE } else { TEXT_SECONDARY }).lines(1)))
-                .child(text_raw(if yt_active { "ACTIVE" } else { "FALLBACK" }.to_string(), bold(9.0, if yt_active { ACCENT } else { TEXT_TERTIARY }).lines(1))),
+                .child(text_raw("YouTube Music".to_string(), bold(11.0, if yt_active { Color::WHITE } else { *TEXT_SECONDARY }).lines(1)))
+                .child(text_raw(if yt_active { "ACTIVE" } else { "FALLBACK" }.to_string(), bold(9.0, if yt_active { *ACCENT } else { *TEXT_TERTIARY }).lines(1))),
         )
         .child(aq_pills);
 
@@ -1643,8 +1643,8 @@ fn mini_add_to_menu<'a>(shell: &Shell, ui: &mut Ui, song: Option<&mochy_core::yo
         .gap(8.0)
         .align_center()
         .bg(Color::WHITE.with_alpha(0.07 + 0.08 * dl_lit))
-        .child(icon(if downloaded { "check" } else { "download" }, 13.0, if downloaded { ACCENT } else { Color::WHITE }))
-        .child(text_raw(dl_label.to_string(), bold(11.5, if downloaded { ACCENT } else { TEXT }).lines(1)));
+        .child(icon(if downloaded { "check" } else { "download" }, 13.0, if downloaded { *ACCENT } else { Color::WHITE }))
+        .child(text_raw(dl_label.to_string(), bold(11.5, if downloaded { *ACCENT } else { *TEXT }).lines(1)));
 
     let new_id = id("mini-add-new-pl");
     let new_lit = hover(ui, new_id);
@@ -1657,8 +1657,8 @@ fn mini_add_to_menu<'a>(shell: &Shell, ui: &mut Ui, song: Option<&mochy_core::yo
         .gap(8.0)
         .align_center()
         .bg(Color::WHITE.with_alpha(0.05 + 0.08 * new_lit))
-        .child(icon("plus", 13.0, ACCENT))
-        .child(text_raw("New playlist…".to_string(), bold(11.5, TEXT).lines(1)));
+        .child(icon("plus", 13.0, *ACCENT))
+        .child(text_raw("New playlist…".to_string(), bold(11.5, *TEXT).lines(1)));
 
     let pls: Vec<String> = shell
         .library
@@ -1690,8 +1690,8 @@ fn mini_add_to_menu<'a>(shell: &Shell, ui: &mut Ui, song: Option<&mochy_core::yo
                     .gap(7.0)
                     .align_center()
                     .bg(Color::WHITE.with_alpha(0.08 * plit))
-                    .child(icon("playlistPlay", 12.0, TEXT_SECONDARY))
-                    .child(text_raw(name, font(11.5, TEXT).lines(1))),
+                    .child(icon("playlistPlay", 12.0, *TEXT_SECONDARY))
+                    .child(text_raw(name, font(11.5, *TEXT).lines(1))),
             );
         }
     }
@@ -1701,7 +1701,7 @@ fn mini_add_to_menu<'a>(shell: &Shell, ui: &mut Ui, song: Option<&mochy_core::yo
         .no_shrink()
         .align_center()
         .justify_between()
-        .child(text_raw("Add to / Download".to_string(), bold(11.0, TEXT_SECONDARY).lines(1)))
+        .child(text_raw("Add to / Download".to_string(), bold(11.0, *TEXT_SECONDARY).lines(1)))
         .child(q_action_btn(ui, id("mini-add-close"), "winClose", Color::WHITE.with_alpha(0.75)));
 
     col()
@@ -1742,7 +1742,7 @@ fn right_tabbed_card<'a>(
         row()
             .no_shrink()
             .align_center()
-            .child(text_raw(format!("{q_len} songs"), font(10.5, TEXT_TERTIARY).lines(1)))
+            .child(text_raw(format!("{q_len} songs"), font(10.5, *TEXT_TERTIARY).lines(1)))
     } else {
         // quick one-click lyric font size controls right next to the Lyrics/Queue tabs
         row()
@@ -1818,7 +1818,7 @@ fn tab_pill<'a>(ui: &mut Ui, me: Id, icon_name: &'static str, label: &'static st
         .align_center()
         .bg(bg)
         .scale(press)
-        .child(icon(icon_name, 11.0, if active { ACCENT } else { fg }))
+        .child(icon(icon_name, 11.0, if active { *ACCENT } else { fg }))
         .child(text_raw(label.to_string(), bold(11.0, fg).lines(1)))
 }
 
@@ -1836,8 +1836,8 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
             .grow(1.0)
             .center()
             .gap(6.0)
-            .child(icon("queue", 13.0, TEXT_TERTIARY))
-            .child(text_raw(crate::i18n::tr_str("Queue is empty").to_string(), font(12.5, TEXT_TERTIARY).lines(1)));
+            .child(icon("queue", 13.0, *TEXT_TERTIARY))
+            .child(text_raw(crate::i18n::tr_str("Queue is empty").to_string(), font(12.5, *TEXT_TERTIARY).lines(1)));
     }
 
     let mut items = col()
@@ -1885,7 +1885,7 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
                 .radius(6.0)
                 .center()
                 .bg(Color::WHITE.with_alpha(0.07))
-                .child(icon("music", 12.0, TEXT_TERTIARY))
+                .child(icon("music", 12.0, *TEXT_TERTIARY))
         };
         if is_cur {
             // speaker badge overlaid on the active song's cover art (matches Mochy's main Queue)
@@ -1948,16 +1948,16 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(1.0)
-                    .child(text_raw(song.title.clone(), bold(12.0, if is_cur { Color::WHITE } else { TEXT }).lines(1)))
-                    .child(text_raw(song.artist_names(), font(10.5, TEXT_SECONDARY).lines(1))),
+                    .child(text_raw(song.title.clone(), bold(12.0, if is_cur { Color::WHITE } else { *TEXT }).lines(1)))
+                    .child(text_raw(song.artist_names(), font(10.5, *TEXT_SECONDARY).lines(1))),
             )
             .child(actions);
 
         if drop_line_top {
-            entry = entry.child(div().absolute(Some(-2.0), Some(6.0), None, Some(6.0)).h(2.0).radius(1.0).bg(ACCENT));
+            entry = entry.child(div().absolute(Some(-2.0), Some(6.0), None, Some(6.0)).h(2.0).radius(1.0).bg(*ACCENT));
         }
         if drop_line_bot {
-            entry = entry.child(div().absolute(None, Some(6.0), Some(-2.0), Some(6.0)).h(2.0).radius(1.0).bg(ACCENT));
+            entry = entry.child(div().absolute(None, Some(6.0), Some(-2.0), Some(6.0)).h(2.0).radius(1.0).bg(*ACCENT));
         }
         entry
     };
@@ -1969,7 +1969,7 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
                 .w_full()
                 .no_shrink()
                 .pad(4.0, 4.0, 2.0, 4.0)
-                .child(text_raw("History".to_string(), bold(11.5, TEXT_SECONDARY).lines(1))),
+                .child(text_raw("History".to_string(), bold(11.5, *TEXT_SECONDARY).lines(1))),
         );
         for i in 0..cur_idx {
             items = items.child(build_row(shell, ui, i, true, false));
@@ -1995,7 +1995,7 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
             .no_shrink()
             .center()
             .bg(if shuffle_on { ACCENT.with_alpha(0.24) } else { Color::WHITE.with_alpha(0.09) })
-            .child(icon("shuffle", 11.5, if shuffle_on { ACCENT } else { Color::WHITE.with_alpha(0.85) }));
+            .child(icon("shuffle", 11.5, if shuffle_on { *ACCENT } else { Color::WHITE.with_alpha(0.85) }));
         let repeat_pill = row()
             .id(id("mini-repeat"))
             .size(24.0, 24.0)
@@ -2003,7 +2003,7 @@ fn queue_list_body<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, q_drag: &Queu
             .no_shrink()
             .center()
             .bg(if repeat_mode != 0 { ACCENT.with_alpha(0.24) } else { Color::WHITE.with_alpha(0.09) })
-            .child(icon(repeat_icon, 11.5, if repeat_mode != 0 { ACCENT } else { Color::WHITE.with_alpha(0.85) }));
+            .child(icon(repeat_icon, 11.5, if repeat_mode != 0 { *ACCENT } else { Color::WHITE.with_alpha(0.85) }));
 
         items = items.child(
             row()
@@ -2106,8 +2106,8 @@ fn compact_bento<'a>(
             col()
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text_raw(title, bold(13.0, TEXT).lines(1)))
-                .child(text_raw(artist, font(11.0, TEXT_SECONDARY).lines(1))),
+                .child(text_raw(title, bold(13.0, *TEXT).lines(1)))
+                .child(text_raw(artist, font(11.0, *TEXT_SECONDARY).lines(1))),
         )
         .child(seek_bar_with_times(shell, ui));
 
@@ -2145,7 +2145,7 @@ fn artwork_tile<'a>(
             .radius(corner)
             .center()
             .bg(Color::rgba(255.0 / 255.0, 255.0 / 255.0, 255.0 / 255.0, 0.04))
-            .child(icon("music", 32.0, TEXT_SECONDARY)),
+            .child(icon("music", 32.0, *TEXT_SECONDARY)),
     );
 
     let hovered = ui.pointer_in(art_id);
@@ -2199,13 +2199,13 @@ fn artwork_tile<'a>(
 
     let liked = shell.current_liked();
     let like_icon = if liked { "heartFilled" } else { "heart" };
-    let like_color = if liked { ACCENT } else { Color::WHITE };
+    let like_color = if liked { *ACCENT } else { Color::WHITE };
     let like_chip = corner_chip(ui, id("mini-like"), like_icon, like_color, if liked { overlay.max(0.85) } else { overlay })
         .absolute(None, None, Some(7.0), Some(7.0));
 
     let muted = shell.shown_volume() <= 0.001;
     let vol_icon = if muted { "mute" } else { "volume" };
-    let vol_chip = corner_chip(ui, id("mini-mute"), vol_icon, if muted { ACCENT } else { Color::WHITE }, if muted { overlay.max(0.85) } else { overlay })
+    let vol_chip = corner_chip(ui, id("mini-mute"), vol_icon, if muted { *ACCENT } else { Color::WHITE }, if muted { overlay.max(0.85) } else { overlay })
         .absolute(None, Some(7.0), Some(7.0), None);
 
     div()
@@ -2304,8 +2304,8 @@ fn seek_bar_with_times<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     let times = row()
         .w_full()
         .justify_between()
-        .child(text_raw(if has_song { clock(position) } else { "0:00".to_string() }, font(10.5, TEXT_TERTIARY).lines(1)))
-        .child(text_raw(if duration > 0.0 { clock(duration) } else { "0:00".to_string() }, font(10.5, TEXT_TERTIARY).lines(1)));
+        .child(text_raw(if has_song { clock(position) } else { "0:00".to_string() }, font(10.5, *TEXT_TERTIARY).lines(1)))
+        .child(text_raw(if duration > 0.0 { clock(duration) } else { "0:00".to_string() }, font(10.5, *TEXT_TERTIARY).lines(1)));
 
     col().w_full().gap(1.0).child(bar).child(times)
 }
@@ -2325,7 +2325,7 @@ fn lyrics_body<'a>(shell: &Shell, ui: &mut Ui, body_h: f32, lyric_motion: &mut L
                 row()
                     .w_full()
                     .center()
-                    .child(text_raw(crate::i18n::tr_str("Loading lyrics…").to_string(), font(12.5, TEXT_TERTIARY).lines(1))),
+                    .child(text_raw(crate::i18n::tr_str("Loading lyrics…").to_string(), font(12.5, *TEXT_TERTIARY).lines(1))),
             );
         }
         LyricsState::Nothing | LyricsState::Missing => {
@@ -2334,8 +2334,8 @@ fn lyrics_body<'a>(shell: &Shell, ui: &mut Ui, body_h: f32, lyric_motion: &mut L
                     .w_full()
                     .center()
                     .gap(6.0)
-                    .child(icon("lyrics", 13.0, TEXT_TERTIARY))
-                    .child(text_raw(crate::i18n::tr_str("No lyrics available").to_string(), font(12.5, TEXT_TERTIARY).lines(1))),
+                    .child(icon("lyrics", 13.0, *TEXT_TERTIARY))
+                    .child(text_raw(crate::i18n::tr_str("No lyrics available").to_string(), font(12.5, *TEXT_TERTIARY).lines(1))),
             );
         }
         LyricsState::Found(found) => {
@@ -2349,7 +2349,7 @@ fn lyrics_body<'a>(shell: &Shell, ui: &mut Ui, body_h: f32, lyric_motion: &mut L
                     row()
                         .w_full()
                         .center()
-                        .child(icon("music", 16.0, TEXT_TERTIARY)),
+                        .child(icon("music", 16.0, *TEXT_TERTIARY)),
                 );
             } else if !found.is_synced {
                 let mut col_lines = col().w_full().gap(5.0).justify_center();

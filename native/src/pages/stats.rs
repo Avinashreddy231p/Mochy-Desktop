@@ -409,7 +409,7 @@ pub fn view<'a>(
                 .bg(if active {
                     CHIP_ACTIVE
                 } else {
-                    Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.45)
+                    Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.45)
                 })
                 .pad(6.0, 12.0, 6.0, 12.0)
                 .child(text(
@@ -1046,7 +1046,7 @@ fn limit_switcher<'a>(ui: &mut Ui, limit: &mut usize) -> El<'a> {
                 .bg(if active {
                     CHIP_ACTIVE
                 } else {
-                    Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.45)
+                    Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.45)
                 })
                 .pad(5.0, 10.0, 5.0, 10.0)
                 .child(text(
@@ -1066,7 +1066,7 @@ fn seg_pill<'a>(ui: &mut Ui, pid: Id, label: &'static str, active: bool) -> El<'
         .bg(if active {
             CHIP_ACTIVE
         } else {
-            Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.45)
+            Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.45)
         })
         .pad(6.0, 12.0, 6.0, 12.0)
         .child(text(
@@ -1277,9 +1277,9 @@ fn overview_artists<'a>(
             .gap(12.0)
             .radius(12.0)
             .bg(if i == 0 {
-                TILE_BG.lerp(SURFACE_HOVER, lit * 0.45)
+                TILE_BG.lerp(*SURFACE_HOVER, lit * 0.45)
             } else {
-                Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.35)
+                Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.35)
             })
             .pad(if i == 0 { 10.0 } else { 4.0 }, 10.0, if i == 0 { 10.0 } else { 4.0 }, 8.0);
         if clickable {
@@ -1370,9 +1370,9 @@ fn overview_tracks<'a>(
             .gap(12.0)
             .radius(12.0)
             .bg(if i == 0 {
-                TILE_BG.lerp(SURFACE_HOVER, lit * 0.45)
+                TILE_BG.lerp(*SURFACE_HOVER, lit * 0.45)
             } else {
-                Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.35)
+                Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.35)
             })
             .pad(if i == 0 { 10.0 } else { 4.0 }, 10.0, if i == 0 { 10.0 } else { 4.0 }, 8.0)
             .child(
@@ -1605,7 +1605,7 @@ fn heatmap_card<'a>(
                             .align_center()
                             .gap(10.0)
                             .radius(8.0)
-                            .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+                            .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
                             .pad(4.0, 8.0, 4.0, 6.0)
                             .child(thumb_box(thumb, 34.0, 34.0, 6.0))
                             .child(
@@ -1685,7 +1685,7 @@ fn genre_mini_card<'a>(ui: &mut Ui, state: &GenreState) -> (El<'a>, Option<Stats
                             .align_center()
                             .gap(6.0)
                             .radius(6.0)
-                            .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, if is_hov { 0.4 } else { 0.0 }))
+                            .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, if is_hov { 0.4 } else { 0.0 }))
                             .pad(0.0, 6.0, 0.0, 4.0)
                             .child(
                                 row()
@@ -1779,7 +1779,7 @@ fn albums_mini_card<'a>(
                 .align_center()
                 .gap(10.0)
                 .radius(8.0)
-                .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+                .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
                 .pad(4.0, 6.0, 4.0, 4.0)
                 .child(text_raw(format!("{:02}", i + 1), font(11.5, if i == 0 { ACCENT } else { INK_3 }).lines(1)).w(20.0).no_shrink())
                 .child(thumb_box(thumb, 36.0, 36.0, 7.0))
@@ -1960,7 +1960,7 @@ fn highlights_strip<'a>(ui: &mut Ui, s: &ListeningStats, covers: &mut Covers<'_>
             .id(tid)
             .w_full()
             .radius(18.0)
-            .bg(CARD_BG.lerp(SURFACE_HOVER, lit * 0.35))
+            .bg(CARD_BG.lerp(*SURFACE_HOVER, lit * 0.35))
             .stroke(1.0, CARD_BORDER)
             .pad(18.0, 18.0, 18.0, 18.0)
             .child(
@@ -2085,7 +2085,7 @@ fn tracks_tab<'a>(
                     .grow(1.0)
                     .min_w(0.0)
                     .radius(16.0)
-                    .bg(CARD_BG.lerp(SURFACE_HOVER, lit * 0.4))
+                    .bg(CARD_BG.lerp(*SURFACE_HOVER, lit * 0.4))
                     .stroke(1.0, if i == 0 { ACCENT.with_alpha(0.45) } else { CARD_BORDER })
                     .pad(14.0, 14.0, 14.0, 14.0)
                     .gap(12.0)
@@ -2139,7 +2139,7 @@ fn tracks_tab<'a>(
                 .align_center()
                 .gap(12.0)
                 .radius(10.0)
-                .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+                .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
                 .pad(6.0, 10.0, 6.0, 8.0)
                 .child(text_raw(format!("{:02}", i + 1), font(12.5, if i == 0 { ACCENT } else { INK_3 }).lines(1)).w(26.0).no_shrink())
                 .child(thumb_box(thumb, 38.0, 38.0, 7.0))
@@ -2225,7 +2225,7 @@ fn artists_tab<'a>(
                 .grow(1.0)
                 .min_w(0.0)
                 .radius(16.0)
-                .bg(CARD_BG.lerp(SURFACE_HOVER, lit * 0.4))
+                .bg(CARD_BG.lerp(*SURFACE_HOVER, lit * 0.4))
                 .stroke(1.0, if i == 0 { ACCENT.with_alpha(0.45) } else { CARD_BORDER })
                 .pad(14.0, 14.0, 14.0, 14.0)
                 .gap(12.0)
@@ -2277,7 +2277,7 @@ fn artists_tab<'a>(
             .align_center()
             .gap(12.0)
             .radius(10.0)
-            .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+            .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
             .pad(6.0, 10.0, 6.0, 8.0);
         if clickable {
             r = r.id(rid);
@@ -2361,7 +2361,7 @@ fn albums_tab<'a>(
                 .grow(1.0)
                 .min_w(0.0)
                 .radius(16.0)
-                .bg(CARD_BG.lerp(SURFACE_HOVER, lit * 0.4))
+                .bg(CARD_BG.lerp(*SURFACE_HOVER, lit * 0.4))
                 .stroke(1.0, if i == 0 { ACCENT.with_alpha(0.45) } else { CARD_BORDER })
                 .pad(14.0, 14.0, 14.0, 14.0)
                 .gap(12.0)
@@ -2418,7 +2418,7 @@ fn albums_tab<'a>(
             .align_center()
             .gap(12.0)
             .radius(10.0)
-            .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+            .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
             .pad(6.0, 10.0, 6.0, 8.0)
             .child(text_raw(format!("{:02}", i + 1), font(12.5, if i == 0 { ACCENT } else { INK_3 }).lines(1)).w(26.0).no_shrink())
             .child(thumb_box(thumb, 40.0, 40.0, 8.0))
@@ -2508,7 +2508,7 @@ fn genres_tab<'a>(
                     .w_full()
                     .gap(4.0)
                     .radius(12.0)
-                    .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, if is_sel { 0.38 } else { lit * 0.28 }))
+                    .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, if is_sel { 0.38 } else { lit * 0.28 }))
                     .pad(10.0, 12.0, 10.0, 12.0)
                     .child(
                         row()
@@ -2570,7 +2570,7 @@ fn genres_tab<'a>(
                                     .align_center()
                                     .gap(10.0)
                                     .radius(8.0)
-                                    .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, slit * 0.4))
+                                    .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, slit * 0.4))
                                     .pad(4.0, 8.0, 4.0, 6.0)
                                     .child(thumb_box(thumb, 32.0, 32.0, 6.0))
                                     .child(
@@ -2666,7 +2666,7 @@ fn recent_tab<'a>(
                 .align_center()
                 .gap(12.0)
                 .radius(10.0)
-                .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+                .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
                 .pad(6.0, 10.0, 6.0, 8.0)
                 .child(thumb_box(thumb, 38.0, 38.0, 7.0))
                 .child(
@@ -3014,7 +3014,7 @@ fn rank_row<'a>(
         .align_center()
         .gap(12.0)
         .radius(10.0)
-        .bg(Color::TRANSPARENT.lerp(SURFACE_HOVER, lit * 0.4))
+        .bg(Color::TRANSPARENT.lerp(*SURFACE_HOVER, lit * 0.4))
         .pad(7.0, 12.0, 7.0, 8.0)
         .child(text_raw(format!("#{}", idx + 1), bold(12.5, if idx == 0 { ACCENT } else { INK_3 }).lines(1)).w(34.0).no_shrink())
         .child(badge)
