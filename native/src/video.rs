@@ -1398,15 +1398,43 @@ fn run_yt_video(
 
     progress_pct.store(20, Ordering::Relaxed);
     wake();
-    let (init_bytes, idx_bytes) = rt.block_on(async {
-        tokio::join!(
-            fetch_yt_range(http, &stream, init_r.0, init_r.1),
-            fetch_yt_range(http, &stream, idx_r.0, idx_r.1),
-        )
-    });
-    let (Some(init_bytes), Some(idx_bytes)) = (init_bytes, idx_bytes) else { return };
-    let Some(init) = parse_moov_init(&init_bytes) else { return };
-    let Some(segments) = parse_sidx(&idx_bytes, idx_r.1) else { return };
+    // YouTube MP4 init and sidx ranges are usually contiguous — fetch in one request when possible
+    let (init_bytes, idx_bytes) = if idx_r.0 == init_r.1 + 1 {
+        let combined = rt.block_on(fetch_yt_range(http, &stream, init_r.0, idx_r.1));
+        match combined {
+            Some(all) => {
+                let split = (init_r.1 - init_r.0 + 1) as usize;
+                if all.len() > split {
+                    (Some(all[..split].to_vec()), Some(all[split..].to_vec()))
+                } else {
+                    (None, None)
+                }
+            }
+            None => (None, None),
+        }
+    } else {
+        rt.block_on(async {
+            tokio::join!(
+                fetch_yt_range(http, &stream, init_r.0, init_r.1),
+                fetch_yt_range(http, &stream, idx_r.0, idx_r.1),
+            )
+        })
+    };
+    let (Some(init_bytes), Some(idx_bytes)) = (init_bytes, idx_bytes) else {
+        progress_pct.store(100, Ordering::Relaxed);
+        wake();
+        return;
+    };
+    let Some(init) = parse_moov_init(&init_bytes) else {
+        progress_pct.store(100, Ordering::Relaxed);
+        wake();
+        return;
+    };
+    let Some(segments) = parse_sidx(&idx_bytes, idx_r.1) else {
+        progress_pct.store(100, Ordering::Relaxed);
+        wake();
+        return;
+    };
     progress_pct.store(45, Ordering::Relaxed);
     wake();
     let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else { return };
@@ -1550,13 +1578,39 @@ fn run_yt_video(
                     seeked_away = true;
                     break;
                 }
-                // skip color conversion while catching up smoothly after a seek or heavy 1080p frame
-                if pts + 0.16 >= live_secs {
+                // skip color conversion while catching up after a seek or heavy 1080p frame
+                let behind = live_secs - pts;
+                if behind <= 0.16 {
                     if buf.len() != frame_bytes {
                         buf.resize(frame_bytes, 0);
                     }
                     scaler.convert(&frame, width, height, &mut buf);
-                    if last_edge_sample.is_none_or(|t| t.elapsed() >= EDGE_SAMPLE_INTERVAL) {
+                    // Wait until the exact presentation timestamp *before* publishing so frames land evenly
+                    while !stop.load(Ordering::Relaxed) && visible.load(Ordering::Relaxed) {
+                        let cur = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+                        if cur + 0.5 < pts || cur - pts > 6.0 {
+                            seeked_away = true;
+                            break;
+                        }
+                        if paused.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(30));
+                            continue;
+                        }
+                        let rem_ms = (pts - cur) * 1000.0;
+                        if rem_ms <= 0.5 {
+                            break;
+                        } else if rem_ms > 18.0 {
+                            std::thread::sleep(Duration::from_millis((rem_ms - 16.0).min(20.0) as u64));
+                        } else if rem_ms > 2.0 {
+                            std::thread::sleep(Duration::from_millis(1));
+                        } else {
+                            std::thread::yield_now();
+                        }
+                    }
+                    if seeked_away {
+                        break;
+                    }
+                    if behind <= 0.04 && last_edge_sample.is_none_or(|t| t.elapsed() >= EDGE_SAMPLE_INTERVAL) {
                         last_edge_sample = Some(Instant::now());
                         if let Ok(mut slot) = edges.lock() {
                             *slot = Some(sample_edge_colors(&buf, width, height));
@@ -1570,22 +1624,7 @@ fn run_yt_video(
                     }
                     wake();
                 }
-                while !stop.load(Ordering::Relaxed) && visible.load(Ordering::Relaxed) {
-                    let cur = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-                    if cur + 0.5 < pts || cur - pts > 6.0 {
-                        seeked_away = true;
-                        break;
-                    }
-                    if !paused.load(Ordering::Relaxed) && cur >= pts {
-                        break;
-                    }
-                    let wait = if paused.load(Ordering::Relaxed) { 40 } else { ((pts - cur) * 1000.0).clamp(4.0, 25.0) as u64 };
-                    std::thread::sleep(Duration::from_millis(wait));
-                }
                 pts += dt;
-                if seeked_away {
-                    break;
-                }
             }
             if seeked_away {
                 last_seg = None;
@@ -1616,18 +1655,23 @@ fn find_segment(segments: &[SidxSegment], secs: f64) -> usize {
 }
 
 async fn fetch_yt_range(http: &reqwest::Client, stream: &VideoStreamInfo, start: u64, end: u64) -> Option<Vec<u8>> {
-    let mut req = http
-        .get(&stream.url)
-        .header("Range", format!("bytes={start}-{end}"))
-        .timeout(Duration::from_secs(20));
-    for (k, v) in &stream.headers {
-        req = req.header(k, v);
+    for _ in 0..2 {
+        let mut req = http
+            .get(&stream.url)
+            .header("Range", format!("bytes={start}-{end}"))
+            .timeout(Duration::from_secs(8));
+        for (k, v) in &stream.headers {
+            req = req.header(k, v);
+        }
+        if let Ok(resp) = req.send().await {
+            if resp.status().is_success() {
+                if let Ok(b) = resp.bytes().await {
+                    return Some(b.to_vec());
+                }
+            }
+        }
     }
-    let resp = req.send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    resp.bytes().await.ok().map(|b| b.to_vec())
+    None
 }
 
 #[cfg(test)]

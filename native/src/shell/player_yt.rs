@@ -54,8 +54,11 @@ struct YtUiState {
     // True vertical scroll position (0 = full video, >0 = video scrolls up revealing watch page below)
     page_scroll: f32,
     right_tab: u8, // 0 = Queue, 1 = Lyrics
+    last_right_tab: u8,
+    last_lyric_idx: Option<usize>,
+    last_q_idx: Option<usize>,
     about_fetched_for: String,
-    more_fetched_for: String,
+    about_source_idx: u8, // 0 = Genius, 1 = Wikipedia, 2 = Musixmatch
 }
 
 fn current_quality_key(shell: &Shell) -> &str {
@@ -253,6 +256,10 @@ pub(super) fn draw(
     if ui.clicked(id("yt-rtab-queue")) {
         ui.memory::<YtUiState>(id("yt-state")).right_tab = 0;
     }
+    if ui.clicked(id("yt-about-src")) {
+        let st = ui.memory::<YtUiState>(id("yt-state"));
+        st.about_source_idx = (st.about_source_idx + 1) % 3;
+    }
     if ui.clicked(id("yt-watch-like")) {
         shell.toggle_like();
     }
@@ -415,6 +422,12 @@ pub(super) fn draw(
 
     // 1. Pitch-black cinema background
     scene.fill(full, 0.0, Color::BLACK);
+
+    // Clip the entire video stage (media + header + subtitles + seekbar + controls) so it NEVER overlaps the watch page below
+    let video_clip = Rect::new(0.0, 0.0, w, watch_top);
+    if watch_top > 1.0 {
+        scene.push_clip(video_clip, 0.0);
+    }
 
     // 2. Centered video (dynamic aspect ratio from stream metadata) / canvas / cover art
     let url = shell.current.as_ref().map(|song| shell.backend.downloads.song_cover(song)).unwrap_or_default();
@@ -718,7 +731,11 @@ pub(super) fn draw(
         ui.render(scene, text_system, cue, Rect::new((w - cw) * 0.5, vy + h - BAR_H - 18.0 + 4.0, cw, 26.0));
     }
 
-    // 7. Website-style Watch Page directly underneath the scrolled video
+    if watch_top > 1.0 {
+        scene.pop_clip();
+    }
+
+    // 7. Website-style Watch Page directly underneath the scrolled video (strictly clipped, zero overlap)
     if scrolled_down {
         draw_watch_section(shell, ui, scene, text_system, w, h, watch_top, s, right_tab, accent);
     }
@@ -751,9 +768,9 @@ fn draw_watch_section(
         return;
     }
     let section_rect = Rect::new(0.0, watch_top, w, sec_h);
-    // Solid pitch-black YouTube website page right underneath the scrolling video
+    // Solid pitch-black YouTube website watch page directly underneath the scrolling video
     scene.fill(section_rect, 0.0, Color::BLACK);
-    scene.fill(Rect::new(0.0, watch_top, w, 1.0), 0.0, Color::WHITE.with_alpha(0.10));
+    scene.fill(Rect::new(0.0, watch_top, w, 1.0), 0.0, Color::WHITE.with_alpha(0.12));
 
     let cur_song = shell.current.clone();
     let (title_str, artist_str, album_str, cover_url, dur_secs) = match &cur_song {
@@ -767,6 +784,46 @@ fn draw_watch_section(
         None => ("Nothing playing".to_string(), "Mochy Music".to_string(), String::new(), String::new(), 0),
     };
     let about = cur_song.as_ref().map(|song| shell.song_about.get(song)).unwrap_or_default();
+    let about_src_idx = ui.memory::<YtUiState>(id("yt-state")).about_source_idx;
+
+    // Interactive click handlers: Album card, Album bullet, Artist cards, Lyrics lines
+    if let Some(song) = cur_song.clone() {
+        if ui.clicked(id("yt-album-hero")) || ui.clicked(id("yt-album-link")) {
+            if let Some(album) = song.album.clone() {
+                shell.full_open = false;
+                let aid = if album.id.trim().is_empty() {
+                    let lead = song.artists.first().map(|a| a.name.clone()).unwrap_or_default();
+                    format!("lookup:{}|{lead}|{}", album.name.trim(), song.title.trim())
+                } else {
+                    album.id
+                };
+                shell.open(
+                    crate::pages::Opened {
+                        id: crate::backend::CollectionId::Album(aid),
+                        title: album.name,
+                        cover: Some(song.thumbnail.clone()),
+                    },
+                    ui.clicked_rect(),
+                );
+                return;
+            }
+        }
+        let artist_count = about.artists.len().max(song.artists.len()).min(8);
+        for ai in 0..artist_count {
+            if ui.clicked(id_at("yt-artist-card", ai)) {
+                let (name, maybe_id) = if let Some(a) = about.artists.get(ai) {
+                    (a.name.clone(), a.id.clone().unwrap_or_default())
+                } else if let Some(a) = song.artists.get(ai) {
+                    (a.name.clone(), a.id.clone().unwrap_or_default())
+                } else {
+                    continue;
+                };
+                shell.full_open = false;
+                shell.open_artist(maybe_id, name, ui.clicked_rect());
+                return;
+            }
+        }
+    }
 
     // Handle lyric line click-to-seek when Lyrics tab is active
     if right_tab == 1 {
@@ -783,91 +840,248 @@ fn draw_watch_section(
         }
     }
 
-    // Subtle top bar with centered ^ button to scroll straight back up to full video
+    // Strictly clip all watch-page drawing to [watch_top, h]
+    scene.push_clip(section_rect, 0.0);
+
+    // ─── Dedicated Top Bar (36px) with centered Back to video pill — NEVER overlaps content ───
+    let top_bar_h = 36.0;
     let up_id = id("yt-more-close");
     let up_h = hover(ui, up_id);
     let top_bar = row()
         .w_full()
-        .no_shrink()
-        .pad(8.0, 24.0, 4.0, 24.0)
+        .h(top_bar_h)
+        .align_center()
         .justify_center()
         .child(
             row()
                 .id(up_id)
-                .h(26.0)
+                .h(24.0)
                 .px(12.0)
                 .gap(6.0)
-                .radius(13.0)
+                .radius(12.0)
                 .center()
                 .bg(Color::WHITE.with_alpha(0.08 + 0.12 * up_h))
-                .stroke(1.0, Color::WHITE.with_alpha(0.12))
-                .scale(bounce(ui, up_id, 1.05, 0.94))
-                .child(icon("chevronUp", 13.0, Color::WHITE))
-                .child(text("Back to video", font(11.0, Color::WHITE.with_alpha(0.82)))),
+                .stroke(1.0, Color::WHITE.with_alpha(0.14))
+                .scale(bounce(ui, up_id, 1.04, 0.95))
+                .child(icon("chevronUp", 12.0, Color::WHITE))
+                .child(text("Back to video", font(11.0, Color::WHITE.with_alpha(0.86)))),
         );
+    ui.render(scene, text_system, top_bar, Rect::new(0.0, watch_top + 4.0, w, top_bar_h));
 
+    // Explicit non-overlapping column geometry
     let pad_x = 24.0;
     let col_gap = 24.0;
+    let body_y = watch_top + top_bar_h + 10.0;
+    let body_h = (h - body_y - 16.0).max(1.0);
     let right_w = if w >= 860.0 { (w * 0.39).clamp(340.0, 440.0) } else { 0.0 };
     let two_col = right_w > 0.0;
 
-    // ─── LEFT COLUMN: Song title, Action bar, General Info, Stats & Stream, About, By ───
+    let left_w = if two_col { (w - pad_x * 2.0 - col_gap - right_w).max(260.0) } else { (w - pad_x * 2.0).max(200.0) };
+    let left_rect = Rect::new(pad_x, body_y, left_w, body_h);
+
+    // ─── LEFT COLUMN: Compact non-scrolling Bento Grid (internal scroll on About) ───
     let liked = shell.current_liked();
-    let avatar = shell.images.get(&shell.backend, &cover_url, 40.0, 40.0, s);
-    let artist_block = row()
-        .gap(12.0)
+    let action_row = row()
+        .gap(7.0)
         .align_center()
+        .no_shrink()
+        .child(yt_watch_pill(
+            ui,
+            id("yt-watch-like"),
+            if liked { "heartFilled" } else { "heart" },
+            if liked { "Liked" } else { "Like" },
+            liked,
+            accent,
+        ))
+        .child(yt_watch_pill(ui, id("yt-watch-find"), "search", "Find video", false, Color::WHITE))
+        .child(yt_watch_pill(ui, id("yt-watch-quality"), "settings", "Quality", false, Color::WHITE))
+        .child(yt_watch_icon_pill(ui, id("yt-watch-dl"), "download"));
+
+    // Bento Row 0: Title & Action pills on one compact row
+    let title_row = row()
+        .w_full()
+        .gap(12.0)
+        .no_shrink()
+        .justify_between()
+        .align_center()
+        .child(text_raw(title_str, bold(20.0, Color::WHITE).lines(1)).grow(1.0).min_w(0.0))
+        .child(action_row);
+
+    // Live listening stats from library snapshot
+    let song_stat = cur_song
+        .as_ref()
+        .and_then(|song| shell.library.snapshot().and_then(|sn| sn.song_stats.get(&song.id)))
+        .cloned();
+    let album_stat = cur_song.as_ref().and_then(|song| {
+        let alb = song.album.as_ref()?;
+        let sn = shell.library.snapshot()?;
+        sn.album_stats
+            .get(alb.id.trim())
+            .or_else(|| sn.album_stats.get(&alb.name.trim().to_lowercase()))
+            .cloned()
+    });
+
+    // Bento Row 1: Album Hero (left) | Artists (right) side-by-side
+    let album_label = about.album.as_deref().filter(|v| !v.trim().is_empty()).unwrap_or(&album_str);
+    let album_display = if !album_label.trim().is_empty() { album_label.to_string() } else { "Single".to_string() };
+    let album_meta_parts: Vec<String> = [
+        about.released.clone().filter(|v| !v.trim().is_empty()),
+        about.genre.clone().filter(|v| !v.trim().is_empty()),
+        if dur_secs > 0 { Some(clock(dur_secs as f64)) } else { None },
+        album_stat.as_ref().filter(|st| st.plays > 0).map(|st| format!("{} album plays", st.plays)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let album_sub = if album_meta_parts.is_empty() {
+        "Open album".to_string()
+    } else {
+        album_meta_parts.join(" • ")
+    };
+    let album_art = shell.images.get(&shell.backend, &cover_url, 72.0, 72.0, s);
+    let album_h = hover(ui, id("yt-album-hero"));
+    let album_hero = row()
+        .id(id("yt-album-hero"))
+        .grow(1.5)
         .min_w(0.0)
-        .child(match avatar {
-            Some(img) => crate::ui::image(img).size(40.0, 40.0).radius(20.0).no_shrink(),
-            None => div().size(40.0, 40.0).radius(20.0).bg(Color::hex(0x262628)).no_shrink(),
+        .p(12.0)
+        .gap(13.0)
+        .radius(14.0)
+        .align_center()
+        .bg(Color::hex(0x161619).with_alpha(0.95))
+        .stroke(1.0, Color::WHITE.with_alpha(0.10 + 0.18 * album_h))
+        .scale(bounce(ui, id("yt-album-hero"), 1.008, 0.99))
+        .child(match album_art {
+            Some(img) => crate::ui::image(img)
+                .size(72.0, 72.0)
+                .radius(10.0)
+                .no_shrink(),
+            None => div()
+                .size(72.0, 72.0)
+                .radius(10.0)
+                .bg(Color::hex(0x26262A))
+                .center()
+                .no_shrink()
+                .child(icon("album", 26.0, Color::WHITE.with_alpha(0.45))),
         })
         .child(
             col()
-                .gap(2.0)
+                .grow(1.0)
                 .min_w(0.0)
-                .child(text_raw(artist_str.clone(), bold(14.5, Color::WHITE).lines(1)))
-                .child(text_raw(
-                    if !album_str.is_empty() { album_str.clone() } else { "Mochy Music".to_string() },
-                    font(12.0, Color::WHITE.with_alpha(0.62)).lines(1),
-                )),
-        );
+                .gap(3.0)
+                .child(text("ALBUM", bold(9.5, Color::WHITE.with_alpha(0.50)).tracking(0.12)))
+                .child(text_raw(album_display, bold(17.0, Color::WHITE).lines(1)))
+                .child(text_raw(album_sub, font(11.5, Color::WHITE.with_alpha(0.62)).lines(1))),
+        )
+        .child(icon("chevron", 14.0, Color::WHITE.with_alpha(0.35 + 0.45 * album_h)));
 
-    let action_row = row()
+    let mut artist_entries: Vec<(String, String)> = about
+        .artists
+        .iter()
+        .map(|a| (a.name.clone(), a.image_url.clone().unwrap_or_default()))
+        .collect();
+    if artist_entries.is_empty() {
+        if let Some(song) = &cur_song {
+            for a in &song.artists {
+                artist_entries.push((a.name.clone(), cover_url.clone()));
+            }
+        }
+    }
+    let mut by_row = row().w_full().gap(8.0).align_center();
+    for (ai, (name, img_url)) in artist_entries.into_iter().take(3).enumerate() {
+        let me = id_at("yt-artist-card", ai);
+        let h_lit = hover(ui, me);
+        let pic = if !img_url.is_empty() {
+            shell.images.get(&shell.backend, &img_url, 44.0, 44.0, s)
+        } else {
+            None
+        };
+        let node = col()
+            .id(me)
+            .grow(1.0)
+            .min_w(0.0)
+            .p(4.0)
+            .gap(4.0)
+            .radius(10.0)
+            .align_center()
+            .bg(Color::WHITE.with_alpha(0.07 * h_lit))
+            .scale(bounce(ui, me, 1.03, 0.96))
+            .child(match pic {
+                Some(img) => crate::ui::image(img).size(44.0, 44.0).radius(22.0).no_shrink(),
+                None => div().size(44.0, 44.0).radius(22.0).bg(Color::hex(0x262628)).center().no_shrink().child(icon("artist", 18.0, Color::WHITE.with_alpha(0.55))),
+            })
+            .child(text_raw(name, bold(10.5, Color::WHITE).align(Align::Center).lines(1)));
+        by_row = by_row.child(node);
+    }
+    let artists_card = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .p(10.0)
+        .gap(5.0)
+        .radius(14.0)
+        .bg(Color::hex(0x141416))
+        .stroke(1.0, Color::WHITE.with_alpha(0.08))
+        .child(text("ARTISTS", bold(9.5, Color::WHITE.with_alpha(0.50)).tracking(0.12)))
+        .child(by_row);
+
+    let hero_row = row().w_full().gap(10.0).no_shrink().child(album_hero).child(artists_card);
+
+    // Bento Row 2: 4-Tile Listening Stats Strip
+    let (plays_val, time_val, rank_val, tier_val) = match &song_stat {
+        Some(st) => {
+            let mins = st.play_time_ms / 60_000;
+            let time_str = if mins >= 60 {
+                format!("{}h {}m", mins / 60, mins % 60)
+            } else if mins > 0 {
+                format!("{mins}m")
+            } else if st.play_time_ms > 0 {
+                format!("{}s", st.play_time_ms / 1000)
+            } else {
+                "—".to_string()
+            };
+            let rank_str = if st.rank > 0 { format!("#{}", st.rank) } else { "—".to_string() };
+            let tier_str = if !st.tier.trim().is_empty() { st.tier.clone() } else { "—".to_string() };
+            (st.plays.to_string(), time_str, rank_str, tier_str)
+        }
+        None => ("0".to_string(), "—".to_string(), "—".to_string(), "—".to_string()),
+    };
+    let stats_bento = row()
         .w_full()
         .gap(10.0)
-        .justify_between()
-        .align_center()
-        .child(artist_block)
-        .child(
-            row()
-                .gap(8.0)
-                .align_center()
-                .no_shrink()
-                .child(yt_watch_pill(
-                    ui,
-                    id("yt-watch-like"),
-                    if liked { "heartFilled" } else { "heart" },
-                    if liked { "Liked" } else { "Like" },
-                    liked,
-                    accent,
-                ))
-                .child(yt_watch_pill(ui, id("yt-watch-find"), "search", "Find video", false, Color::WHITE))
-                .child(yt_watch_pill(ui, id("yt-watch-quality"), "settings", "Quality", false, Color::WHITE))
-                .child(yt_watch_icon_pill(ui, id("yt-watch-dl"), "download")),
-        );
+        .no_shrink()
+        .child(bento_stat_tile("PLAYS", plays_val, "Total listens", accent))
+        .child(bento_stat_tile("TIME", time_val, "Listened", Color::WHITE.with_alpha(0.65)))
+        .child(bento_stat_tile("RANK", rank_val, "In library", Color::WHITE.with_alpha(0.65)))
+        .child(bento_stat_tile("TIER", tier_val, "Song rating", Color::WHITE.with_alpha(0.65)));
 
-    // 1. General Information card (matches "About song" screenshot)
-    let mut info_rows = col().w_full().gap(10.0);
+    // Bento Row 3: Two-column split — General Info | Stream & Quality (scrolls internally if overflow)
+    let mut info_rows = col().w_full().gap(6.0);
     if let Some(g) = about.genre.as_deref().filter(|v| !v.trim().is_empty()) {
         info_rows = info_rows.child(detail_bullet("Genre", g.to_string()));
     }
     if let Some(r) = about.released.as_deref().filter(|v| !v.trim().is_empty()) {
-        info_rows = info_rows.child(detail_bullet("Date released", r.to_string()));
+        info_rows = info_rows.child(detail_bullet("Released", r.to_string()));
     }
-    let album_val = about.album.as_deref().filter(|v| !v.trim().is_empty()).unwrap_or(&album_str);
-    if !album_val.trim().is_empty() {
-        info_rows = info_rows.child(detail_bullet("Album", album_val.to_string()));
+    if !album_label.trim().is_empty() {
+        let al_h = hover(ui, id("yt-album-link"));
+        info_rows = info_rows.child(
+            row()
+                .id(id("yt-album-link"))
+                .w_full()
+                .gap(8.0)
+                .align_center()
+                .child(div().size(4.5, 4.5).radius(2.25).bg(Color::WHITE.with_alpha(0.42)).no_shrink())
+                .child(text("Album", font(12.5, Color::WHITE.with_alpha(0.56))).no_shrink())
+                .child(
+                    text_raw(
+                        album_label.to_string(),
+                        bold(12.5, Color::WHITE.with_alpha(0.88 + 0.12 * al_h)).lines(1),
+                    )
+                    .grow(1.0)
+                    .min_w(0.0),
+                )
+                .child(icon("chevron", 11.0, Color::WHITE.with_alpha(0.30 + 0.50 * al_h))),
+        );
     }
     let artist_val = about.artist.as_deref().filter(|v| !v.trim().is_empty()).unwrap_or(&artist_str);
     if !artist_val.trim().is_empty() {
@@ -878,27 +1092,28 @@ fn draw_watch_section(
         info_rows = info_rows.child(detail_bullet("Length", clock(len_secs as f64)));
     }
     if let Some(wb) = about.written_by.as_deref().filter(|v| !v.trim().is_empty()) {
-        info_rows = info_rows.child(detail_bullet("Written by", wb.to_string()));
+        info_rows = info_rows.child(detail_bullet("Written", wb.to_string()));
     }
     if let Some(pb) = about.produced_by.as_deref().filter(|v| !v.trim().is_empty()) {
-        info_rows = info_rows.child(detail_bullet("Produced by", pb.to_string()));
+        info_rows = info_rows.child(detail_bullet("Produced", pb.to_string()));
     }
     if let Some(lb) = about.label.as_deref().filter(|v| !v.trim().is_empty()) {
         info_rows = info_rows.child(detail_bullet("Label", lb.to_string()));
     }
 
     let general_card = col()
-        .w_full()
-        .gap(12.0)
-        .p(16.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .p(12.0)
         .radius(14.0)
         .bg(Color::hex(0x141416))
         .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .child(text("General Information", bold(16.0, Color::WHITE)))
-        .child(info_rows);
+        .child(text("DETAILS", bold(9.5, Color::WHITE.with_alpha(0.50)).tracking(0.12)).no_shrink())
+        .child(col().w_full().min_h(0.0).scroll_y(id("yt-details-scroll")).clip().child(info_rows));
 
-    // 2. Stats & Stream card
-    let mut stats_rows = col().w_full().gap(10.0);
+    let mut stats_rows = col().w_full().gap(6.0);
     let video_stat = match shell.yt_res_label {
         Some((rw, rh)) => format!("{rw}×{rh}"),
         None if shell.yt_video_image.is_some() => "Active".to_string(),
@@ -917,234 +1132,269 @@ fn draw_watch_section(
             stats_rows = stats_rows.child(detail_bullet("Bitrate", format!("{kbps} kbps")));
         }
         if let Some(sr) = meta.sample_rate.filter(|&r| r > 0) {
-            stats_rows = stats_rows.child(detail_bullet("Sample rate", format!("{:.1} kHz", sr as f64 / 1000.0)));
+            stats_rows = stats_rows.child(detail_bullet("Sample", format!("{:.1} kHz", sr as f64 / 1000.0)));
         }
         if let Some(loud) = meta.loudness_db {
             stats_rows = stats_rows.child(detail_bullet("Loudness", format!("{loud:.1} dB")));
         }
         if let Some(sz) = meta.file_size.filter(|&b| b > 0) {
-            stats_rows = stats_rows.child(detail_bullet("File size", crate::backend::format_bytes(sz)));
+            stats_rows = stats_rows.child(detail_bullet("Size", crate::backend::format_bytes(sz)));
         }
     }
-    let stats_card = col()
-        .w_full()
-        .gap(12.0)
-        .p(16.0)
+    let stream_card = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .p(12.0)
         .radius(14.0)
         .bg(Color::hex(0x141416))
         .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .child(text("Stats & Stream", bold(16.0, Color::WHITE)))
-        .child(stats_rows);
+        .child(text("STREAM & QUALITY", bold(9.5, Color::WHITE.with_alpha(0.50)).tracking(0.12)).no_shrink())
+        .child(col().w_full().min_h(0.0).scroll_y(id("yt-stream-scroll")).clip().child(stats_rows));
 
-    // 3. About card (Genius / Wikipedia / Musixmatch)
-    let (about_source, about_body) = if let Some(txt) = about.genius_about.as_deref().filter(|v| !v.trim().is_empty()) {
-        ("Genius", txt.to_string())
-    } else if let Some(txt) = about.wiki_about.as_deref().filter(|v| !v.trim().is_empty()) {
-        ("Wikipedia", txt.to_string())
-    } else if let Some(txt) = about.musixmatch_about.as_deref().filter(|v| !v.trim().is_empty()) {
-        ("Musixmatch", txt.to_string())
-    } else {
-        ("Genius", "No description available for this song yet.".to_string())
+    let details_split = row().w_full().gap(10.0).no_shrink().child(general_card).child(stream_card);
+
+    // Bento Row 4: About card fills remaining height and scrolls INTERNALLY
+    let sources = [
+        ("Genius", about.genius_about.as_deref()),
+        ("Wikipedia", about.wiki_about.as_deref()),
+        ("Musixmatch", about.musixmatch_about.as_deref()),
+    ];
+    let (about_source, about_body) = {
+        let (name, text_opt) = sources[about_src_idx as usize % 3];
+        if let Some(t) = text_opt.filter(|v| !v.trim().is_empty()) {
+            (name, t.to_string())
+        } else {
+            (name, format!("{name} doesn't have anything about this song yet. Click the badge to try another source."))
+        }
     };
+    let src_h = hover(ui, id("yt-about-src"));
     let about_card = col()
         .w_full()
-        .gap(10.0)
-        .p(16.0)
+        .grow(1.0)
+        .min_h(90.0)
+        .gap(8.0)
+        .p(12.0)
         .radius(14.0)
         .bg(Color::hex(0x141416))
         .stroke(1.0, Color::WHITE.with_alpha(0.08))
         .child(
             row()
                 .w_full()
+                .no_shrink()
                 .justify_between()
                 .align_center()
-                .child(text("About", bold(16.0, Color::WHITE)))
+                .child(text("ABOUT", bold(9.5, Color::WHITE.with_alpha(0.50)).tracking(0.12)))
                 .child(
                     row()
-                        .h(26.0)
-                        .px(10.0)
-                        .radius(13.0)
+                        .id(id("yt-about-src"))
+                        .h(22.0)
+                        .px(9.0)
+                        .gap(5.0)
+                        .radius(11.0)
                         .center()
-                        .bg(Color::WHITE.with_alpha(0.10))
-                        .child(text(about_source, bold(11.5, Color::WHITE))),
+                        .bg(Color::WHITE.with_alpha(0.10 + 0.08 * src_h))
+                        .scale(bounce(ui, id("yt-about-src"), 1.04, 0.94))
+                        .child(text(about_source, bold(10.5, Color::WHITE)))
+                        .child(icon("swap", 10.0, Color::WHITE.with_alpha(0.75))),
                 ),
         )
-        .child(text_raw(about_body, font(13.5, Color::WHITE.with_alpha(0.80)).lines(12)))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll_y(id("yt-about-scroll"))
+                .clip()
+                .child(text_raw(about_body, font(12.5, Color::WHITE.with_alpha(0.80)))),
+        )
         .child(
             row()
                 .w_full()
+                .no_shrink()
                 .justify_end()
-                .child(text(format!("provided by {}", about_source.to_lowercase()), font(11.0, Color::WHITE.with_alpha(0.45)))),
+                .child(text(format!("provided by {}", about_source.to_lowercase()), font(10.0, Color::WHITE.with_alpha(0.40)))),
         );
-
-    // 4. By (Artists) card with circular avatars
-    let mut artist_entries: Vec<(String, String)> = about
-        .artists
-        .iter()
-        .map(|a| (a.name.clone(), a.image_url.clone().unwrap_or_default()))
-        .collect();
-    if artist_entries.is_empty() {
-        if let Some(song) = &cur_song {
-            for a in &song.artists {
-                artist_entries.push((a.name.clone(), cover_url.clone()));
-            }
-        }
-    }
-    let mut by_row = row().w_full().gap(18.0).align_start();
-    for (name, img_url) in artist_entries.into_iter().take(6) {
-        let pic = if !img_url.is_empty() {
-            shell.images.get(&shell.backend, &img_url, 68.0, 68.0, s)
-        } else {
-            None
-        };
-        let node = col()
-            .w(78.0)
-            .gap(8.0)
-            .align_center()
-            .no_shrink()
-            .child(match pic {
-                Some(img) => crate::ui::image(img).size(68.0, 68.0).radius(34.0).no_shrink(),
-                None => div().size(68.0, 68.0).radius(34.0).bg(Color::hex(0x262628)).center().no_shrink().child(icon("artist", 24.0, Color::WHITE.with_alpha(0.55))),
-            })
-            .child(text_raw(name, bold(12.5, Color::WHITE).align(Align::Center).lines(2)));
-        by_row = by_row.child(node);
-    }
-    let by_card = col()
-        .w_full()
-        .gap(12.0)
-        .p(16.0)
-        .radius(14.0)
-        .bg(Color::hex(0x141416))
-        .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .child(text("By", bold(16.0, Color::WHITE)))
-        .child(by_row);
 
     let left_col = col()
         .w_full()
-        .gap(14.0)
-        .pad(4.0, 6.0, 36.0, 0.0)
-        .child(text_raw(title_str, bold(22.0, Color::WHITE).lines(2)))
-        .child(action_row)
-        .child(general_card)
-        .child(stats_card)
-        .child(about_card)
-        .child(by_card);
+        .h_full()
+        .gap(10.0)
+        .child(title_row)
+        .child(hero_row)
+        .child(stats_bento)
+        .child(details_split)
+        .child(about_card);
 
-    // ─── RIGHT COLUMN: Segmented [ Lyrics | Queue ] + N songs card ───
-    let seg_switcher = row()
-        .p(3.0)
-        .gap(2.0)
-        .radius(18.0)
-        .bg(Color::WHITE.with_alpha(0.08))
-        .child(yt_seg_tab(ui, id("yt-rtab-lyrics"), "lyrics", "Lyrics", right_tab == 1))
-        .child(yt_seg_tab(ui, id("yt-rtab-queue"), "queue", "Queue", right_tab == 0));
+    if two_col {
+        // Left column: fixed Bento grid, ZERO outer scrolling (About/Details/Stream scroll within themselves!)
+        scene.push_clip(left_rect, 0.0);
+        ui.render(scene, text_system, left_col, left_rect);
+        scene.pop_clip();
 
-    let q_count = format!("{} songs", shell.queue.len());
-    let right_header = row()
-        .w_full()
-        .no_shrink()
-        .pad(12.0, 14.0, 10.0, 14.0)
-        .justify_between()
-        .align_center()
-        .child(seg_switcher)
-        .child(text(q_count, font(12.5, Color::WHITE.with_alpha(0.62))));
+        // Right column card: pinned 52px header ([ Lyrics | Queue ] + N songs) + strictly clipped body below
+        let right_x = pad_x + left_w + col_gap;
+        let right_card_rect = Rect::new(right_x, body_y, right_w, body_h);
+        scene.fill(right_card_rect, 16.0, Color::hex(0x111113));
+        scene.stroke(right_card_rect, 16.0, 1.0, Color::WHITE.with_alpha(0.10));
 
-    let right_body: El<'_> = if right_tab == 0 {
-        let q_view = queue::view(shell, ui, s, 0.0, 20.0);
-        col().w_full().grow(1.0).min_h(0.0).pad(0.0, 8.0, 0.0, 14.0).child(q_view)
-    } else {
-        let mut lyr_col = col().w_full().gap(10.0).pad(6.0, 16.0, 36.0, 16.0);
-        match shell.shown_lyrics() {
-            LyricsState::Found(l) if !l.lines.is_empty() => {
-                let now = shell.lyrics_clock();
-                let active_idx = lyrics::sung_line(shell.shown_lyrics(), now);
-                for (li, line) in l.lines.iter().take(120).enumerate() {
-                    if line.text.trim().is_empty() {
-                        continue;
-                    }
-                    let is_active = active_idx == Some(li);
-                    let me = id_at("yt-wlyr-line", li);
-                    let h_lit = hover(ui, me);
-                    let line_el = div()
-                        .id(me)
-                        .w_full()
-                        .pad(6.0, 10.0, 6.0, 10.0)
-                        .radius(8.0)
-                        .bg(Color::WHITE.with_alpha(if is_active { 0.10 } else { 0.05 * h_lit }))
-                        .child(text_raw(
-                            line.text.clone(),
-                            if is_active {
-                                bold(16.5, Color::WHITE)
-                            } else {
-                                font(15.0, Color::WHITE.with_alpha(0.56 + 0.25 * h_lit))
-                            },
-                        ));
-                    lyr_col = lyr_col.child(line_el);
+        let header_h = 52.0;
+        let header_rect = Rect::new(right_x, body_y, right_w, header_h);
+        let seg_switcher = row()
+            .p(3.0)
+            .gap(2.0)
+            .radius(18.0)
+            .bg(Color::WHITE.with_alpha(0.08))
+            .child(yt_seg_tab(ui, id("yt-rtab-lyrics"), "lyrics", "Lyrics", right_tab == 1))
+            .child(yt_seg_tab(ui, id("yt-rtab-queue"), "queue", "Queue", right_tab == 0));
+        let q_count = format!("{} songs", shell.queue.len());
+        let right_header = row()
+            .w_full()
+            .h(header_h)
+            .pad(0.0, 14.0, 0.0, 12.0)
+            .justify_between()
+            .align_center()
+            .child(seg_switcher)
+            .child(text(q_count, font(12.5, Color::WHITE.with_alpha(0.62))));
+        ui.render(scene, text_system, right_header, header_rect);
+        scene.fill(Rect::new(right_x + 12.0, body_y + header_h - 1.0, right_w - 24.0, 1.0), 0.0, Color::WHITE.with_alpha(0.08));
+
+        let rbody_rect = Rect::new(right_x, body_y + header_h, right_w, (body_h - header_h).max(1.0));
+        scene.push_clip(rbody_rect, 0.0);
+        if right_tab == 0 {
+            // Drag-and-reorderable native queue view (auto-scrolls Now playing / Playing next to top!)
+            let q_view = queue::view(shell, ui, s, 0.0, 24.0);
+            ui.render(
+                scene,
+                text_system,
+                col().w_full().h_full().pad(0.0, 4.0, 0.0, 14.0).child(q_view),
+                rbody_rect,
+            );
+            let need_q_top = {
+                let st = ui.memory::<YtUiState>(id("yt-state"));
+                let tab_changed = st.last_right_tab != 0;
+                st.last_right_tab = 0;
+                let idx_changed = st.last_q_idx != Some(shell.index);
+                tab_changed || idx_changed
+            };
+            if need_q_top {
+                let list_id = id("fpq-list");
+                let now_row_id = id_at("fpq-row", shell.index);
+                if let (Some(view), Some(at)) = (ui.rect(list_id), ui.rect(now_row_id)) {
+                    let offset = ui.scroll_offset(list_id);
+                    // Put Now playing right at the top (with Playing next immediately visible below)
+                    ui.scroll_to(list_id, (at.y - view.y + offset - 8.0).max(0.0));
+                    ui.memory::<YtUiState>(id("yt-state")).last_q_idx = Some(shell.index);
                 }
             }
-            LyricsState::Finding => {
-                lyr_col = lyr_col.child(text("Finding lyrics...", font(14.0, *TEXT_SECONDARY)));
+        } else {
+            let mut lyr_col = col().w_full().gap(10.0).pad(10.0, 16.0, 120.0, 16.0);
+            let mut active_lyric_idx: Option<usize> = None;
+            match shell.shown_lyrics() {
+                LyricsState::Found(l) if !l.lines.is_empty() => {
+                    let now = shell.lyrics_clock();
+                    active_lyric_idx = lyrics::sung_line(shell.shown_lyrics(), now);
+                    for (li, line) in l.lines.iter().take(120).enumerate() {
+                        if line.text.trim().is_empty() {
+                            continue;
+                        }
+                        let is_active = active_lyric_idx == Some(li);
+                        let me = id_at("yt-wlyr-line", li);
+                        let h_lit = hover(ui, me);
+                        let line_el = div()
+                            .id(me)
+                            .w_full()
+                            .pad(6.0, 10.0, 6.0, 10.0)
+                            .radius(8.0)
+                            .bg(Color::WHITE.with_alpha(if is_active { 0.12 } else { 0.05 * h_lit }))
+                            .child(text_raw(
+                                line.text.clone(),
+                                if is_active {
+                                    bold(16.5, Color::WHITE)
+                                } else {
+                                    font(15.0, Color::WHITE.with_alpha(0.56 + 0.25 * h_lit))
+                                },
+                            ));
+                        lyr_col = lyr_col.child(line_el);
+                    }
+                }
+                LyricsState::Finding => {
+                    lyr_col = lyr_col.child(text("Finding lyrics...", font(14.0, *TEXT_SECONDARY)));
+                }
+                _ => {
+                    lyr_col = lyr_col.child(text("No lyrics available for this song.", font(14.0, *TEXT_SECONDARY)));
+                }
             }
-            _ => {
-                lyr_col = lyr_col.child(text("No lyrics available for this song.", font(14.0, *TEXT_SECONDARY)));
+            let rscroll_id = id("yt-watch-right-scroll");
+            ui.render(
+                scene,
+                text_system,
+                col()
+                    .w_full()
+                    .h_full()
+                    .scroll_y(rscroll_id)
+                    .clip()
+                    .child(lyr_col),
+                rbody_rect,
+            );
+            // Auto-scroll active lyric line right to the top when line or tab changes
+            let need_l_top = {
+                let st = ui.memory::<YtUiState>(id("yt-state"));
+                let tab_changed = st.last_right_tab != 1;
+                st.last_right_tab = 1;
+                let line_changed = st.last_lyric_idx != active_lyric_idx;
+                tab_changed || line_changed
+            };
+            if need_l_top {
+                if let Some(ai) = active_lyric_idx {
+                    if let (Some(view), Some(at)) = (ui.rect(rscroll_id), ui.rect(id_at("yt-wlyr-line", ai))) {
+                        let offset = ui.scroll_offset(rscroll_id);
+                        ui.scroll_to(rscroll_id, (at.y - view.y + offset - 10.0).max(0.0));
+                        ui.memory::<YtUiState>(id("yt-state")).last_lyric_idx = Some(ai);
+                    }
+                }
             }
         }
-        col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll_y(id("yt-watch-right-scroll"))
-            .clip()
-            .child(lyr_col)
-    };
-
-    let right_card = col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .radius(16.0)
-        .clip()
-        .bg(Color::hex(0x111113))
-        .stroke(1.0, Color::WHITE.with_alpha(0.10))
-        .child(right_header)
-        .child(right_body);
-
-    let body: El<'_> = if two_col {
-        row()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(col_gap)
-            .pad(6.0, pad_x, 16.0, pad_x)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .min_h(0.0)
-                    .scroll_y(id("yt-watch-left-scroll"))
-                    .clip()
-                    .child(left_col),
-            )
-            .child(col().w(right_w).min_h(0.0).no_shrink().child(right_card))
+        scene.pop_clip();
     } else {
-        col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .gap(16.0)
-            .pad(6.0, pad_x, 16.0, pad_x)
-            .scroll_y(id("yt-watch-left-scroll"))
-            .clip()
-            .child(left_col)
-            .child(right_card.h(460.0).no_shrink())
-    };
+        // Narrow single-column fallback
+        scene.push_clip(left_rect, 0.0);
+        ui.render(
+            scene,
+            text_system,
+            col()
+                .w_full()
+                .h_full()
+                .scroll_y(id("yt-watch-left-scroll"))
+                .clip()
+                .child(left_col),
+            left_rect,
+        );
+        scene.pop_clip();
+    }
 
-    let sheet = col()
-        .w_full()
-        .h_full()
-        .child(top_bar)
-        .child(body);
-    ui.render(scene, text_system, sheet, section_rect);
+    scene.pop_clip();
+}
+
+fn bento_stat_tile<'a>(label: &'static str, value: String, sub: &'static str, dot_tint: Color) -> El<'a> {
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .p(13.0)
+        .gap(5.0)
+        .radius(14.0)
+        .bg(Color::hex(0x141416))
+        .stroke(1.0, Color::WHITE.with_alpha(0.08))
+        .child(
+            row()
+                .gap(6.0)
+                .align_center()
+                .child(div().size(5.0, 5.0).radius(2.5).bg(dot_tint).no_shrink())
+                .child(text(label, bold(10.0, Color::WHITE.with_alpha(0.50)).tracking(0.10))),
+        )
+        .child(text_raw(value, bold(20.0, Color::WHITE).lines(1)))
+        .child(text(sub, font(11.0, Color::WHITE.with_alpha(0.45)).lines(1)))
 }
 
 fn detail_bullet<'a>(label: &'static str, value: String) -> El<'a> {
