@@ -10,13 +10,19 @@ mod i18n;
 #[cfg(target_os = "linux")]
 mod gnome_panel;
 mod images;
+mod importer;
+mod imports;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
 mod mcp;
+mod module_store;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris;
+mod own_pictures;
 mod pages;
+mod rehearsal;
 mod shell;
+mod sign_in;
 #[cfg(target_os = "windows")]
 mod smtc;
 mod system;

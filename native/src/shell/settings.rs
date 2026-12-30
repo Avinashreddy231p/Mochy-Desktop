@@ -13,6 +13,7 @@ use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
 use crate::i18n::tr;
+use crate::importer::ImporterUi;
 use crate::theme::{
     bold, font, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
     TEXT_TERTIARY,
@@ -50,6 +51,7 @@ const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
             Category::Devices,
             Category::Integrations,
             Category::Modules,
+            Category::Import,
             Category::Storage,
             Category::Advanced,
             Category::Experimental,
@@ -64,6 +66,9 @@ pub(crate) struct SettingsUi {
     pub audio_lab_sub: Option<&'static str>,
     pub devices: devices::DevicesUi,
     pub integrations: IntegrationsUi,
+    pub importer: ImporterUi,
+    pub(super) window: (f32, f32),
+    pub(super) pane_pad: (f32, f32, f32, f32),
     // typing saves a moment after the last key, so each letter isn't a write to disk
     save_at: Option<f32>,
     // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
@@ -82,6 +87,9 @@ impl Default for SettingsUi {
             audio_lab_sub: None,
             devices: devices::DevicesUi::default(),
             integrations: IntegrationsUi::default(),
+            importer: ImporterUi::default(),
+            window: (0.0, 1.0),
+            pane_pad: (0.0, 0.0, 0.0, 0.0),
             save_at: None,
             phone_page: false,
             phone_covers: false,
@@ -385,6 +393,7 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
         Category::Modules => super::settings_modules::render(shell, ui),
+        Category::Import => render_import(shell, ui),
         Category::Profiles => super::profiles::settings_page(shell, ui),
         Category::Local => render_local(shell, ui, dirty),
         Category::Advanced => render_advanced(shell, ui, dirty, reset_defaults),
@@ -407,15 +416,43 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
 }
 
 // shared helpers for section titles, card groups and rows
-pub(super) fn section_title<'a>(label: &'static str) -> El<'a> {
+pub(crate) fn pane_id(shell: &Shell) -> Id {
+    id_at("sp-right", shell.settings_ui.category as usize)
+}
+
+fn render_import<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let own: Vec<mochy_core::library::PlaylistSummary> = shell
+        .library
+        .snapshot()
+        .map(|s| s.playlists.iter().filter(|p| p.device_id.is_none()).cloned().collect())
+        .unwrap_or_default();
+    let state = shell.backend.imports.state();
+    let tall = shell.settings_ui.window.0;
+    let scale = shell.settings_ui.window.1.max(1.0);
+    let mut cover_fn = |url: &str| shell.images.get(&shell.backend, url, crate::importer::COVER, crate::importer::COVER, scale);
+    let mut around = crate::importer::Around {
+        state: &state,
+        asks: Vec::new(),
+        own: &own,
+        cover: &mut cover_fn,
+        tall,
+    };
+    let el = shell.settings_ui.importer.settings_page(ui, &mut around);
+    for ask in around.asks {
+        shell.backend.imports.ask(ask);
+    }
+    el
+}
+
+pub(crate) fn section_title<'a>(label: &'static str) -> El<'a> {
     text(label, bold(12.5, TEXT_SECONDARY).tracking(0.01)).margin(18.0, 0.0, 8.0, 8.0)
 }
 
-pub(super) fn page_title<'a>(label: &'static str) -> El<'a> {
+pub(crate) fn page_title<'a>(label: &'static str) -> El<'a> {
     text(label, bold(26.0, TEXT).tracking(-0.025)).margin(0.0, 0.0, 14.0, 4.0)
 }
 
-pub(super) fn card_group<'a>() -> El<'a> {
+pub(crate) fn card_group<'a>() -> El<'a> {
     col().w_full().radius(16.0).bg(CARD_BG).stroke(1.0, BORDER_SUBTLE).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
 }
 
@@ -423,7 +460,7 @@ pub(super) fn row_divider<'a>() -> El<'a> {
     div().w_full().h(1.0).px(16.0).child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.05)))
 }
 
-pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
+pub(crate) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
     row()
         .size(34.0, 34.0)
         .radius(17.0)
@@ -433,7 +470,7 @@ pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
         .child(icon(icon_name, 16.0, BADGE_INK))
 }
 
-pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
+pub(crate) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
     let h = hover(ui, me);
     row()
         .id(me)
@@ -448,7 +485,7 @@ pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a
         .child(text(label, bold(13.0, TEXT)))
 }
 
-pub(super) fn toggle_row<'a>(
+pub(crate) fn toggle_row<'a>(
     ui: &mut Ui,
     me: Id,
     icon_name: Option<&'static str>,
@@ -506,7 +543,7 @@ fn toggle_row_inner<'a>(
     (r, flipped)
 }
 
-pub(super) fn action_pill<'a>(ui: &mut Ui, me: Id, label: impl crate::ui::IntoText<'a>, danger: bool, solid: bool) -> El<'a> {
+pub(crate) fn action_pill<'a>(ui: &mut Ui, me: Id, label: impl crate::ui::IntoText<'a>, danger: bool, solid: bool) -> El<'a> {
     let h = hover(ui, me);
     let s = bounce(ui, me, 1.02, 0.96);
     let (bg, fg) = if solid {

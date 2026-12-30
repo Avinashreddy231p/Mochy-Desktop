@@ -158,6 +158,8 @@ pub enum Reply {
     Profiles(ProfileNews),
     Modules(Vec<Module>),
     ModuleCatalog(Result<Vec<modules::CatalogEntry>, String>),
+    ModuleChecked { id: String, result: Result<String, String> },
+    ModuleCopied(String),
     MonochromeStatus(monochrome::StatusSnapshot),
     McpStatus(mochy_core::mcp::McpStatus),
     ArtistClip { id: String, clip: Option<PathBuf> },
@@ -399,6 +401,10 @@ enum Request {
     ModulePickFile,
     ModuleSave(Module),
     ModuleRemove(String),
+    ModuleSort(Vec<String>),
+    ModuleCheck(Module),
+    ModuleCopy(String),
+    ModuleShare(Module),
     MonochromeStatus,
     MonochromeSetEnabled(bool),
     MonochromeAddServer(String),
@@ -420,6 +426,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Backend {
     pub(crate) downloads: Arc<Downloads>,
+    pub(crate) imports: crate::imports::Imports,
     requests: tokio::sync::mpsc::UnboundedSender<Request>,
     discord: Discord,
     replies: mpsc::Receiver<Reply>,
@@ -468,6 +475,18 @@ impl Backend {
         // Read once before the first frame. A standalone build has no installer seed.
         let path = profile_dir.join("Library.json");
         let library = Library::open(path.clone());
+        let imports = {
+            let refresh_req = requests.clone();
+            crate::imports::Imports::new(
+                library.clone(),
+                runtime.handle().clone(),
+                wake.clone(),
+                Box::new(move || {
+                    let _ = refresh_req.send(Request::Library);
+                }),
+            )
+        };
+        imports.resume();
         #[cfg(windows)]
         if let Some(seed) = std::env::current_exe().ok()
             .and_then(|exe| std::fs::read_to_string(exe.with_file_name("Mochy.locale")).ok())
@@ -1966,6 +1985,23 @@ impl Backend {
                                     *list = next;
                                     Some(Reply::Modules(list.clone()))
                                 }
+                                Request::ModuleSort(ids) => {
+                                    let mut list = mods.write().await;
+                                    let done = crate::module_store::sort(&library.data_dir(), &mut list, &ids);
+                                    let _ = outgoing.send(Reply::Modules(list.clone()));
+                                    done.map(|_| None)?
+                                }
+                                Request::ModuleCopy(id) => {
+                                    let mut list = mods.write().await;
+                                    let copy = crate::module_store::copy_look(&library.data_dir(), &mut list, &id)?;
+                                    let _ = outgoing.send(Reply::Modules(list.clone()));
+                                    Some(Reply::ModuleCopied(copy))
+                                }
+                                Request::ModuleShare(module) => crate::module_store::share(&module).await.map(|told| Reply::Toast(told.unwrap_or_default())),
+                                Request::ModuleCheck(module) => {
+                                    let result = modules::sources::check(&innertube.http, &module).await;
+                                    Some(Reply::ModuleChecked { id: module.id, result })
+                                }
                                 Request::MonochromeStatus => Some(Reply::MonochromeStatus(monochrome.status())),
                                 Request::MonochromeSetEnabled(enabled) => {
                                     monochrome.set_enabled(enabled)?;
@@ -2082,7 +2118,7 @@ impl Backend {
             })
             .map_err(|e| format!("Couldn't start the background worker ({e})."))?;
         let discord = Discord::start(option_env!("DISCORD_CLIENT_ID").unwrap_or_default().to_string());
-        Ok(Self { downloads, requests, discord, replies, library_replies, link_replies, mcp_commands })
+        Ok(Self { downloads, imports, requests, discord, replies, library_replies, link_replies, mcp_commands })
     }
 
     pub fn home(&self) {
@@ -2206,6 +2242,22 @@ impl Backend {
 
     pub fn module_remove(&self, id: String) {
         let _ = self.requests.send(Request::ModuleRemove(id));
+    }
+
+    pub fn module_sort(&self, ids: Vec<String>) {
+        let _ = self.requests.send(Request::ModuleSort(ids));
+    }
+
+    pub fn module_check(&self, module: Module) {
+        let _ = self.requests.send(Request::ModuleCheck(module));
+    }
+
+    pub fn module_copy(&self, id: String) {
+        let _ = self.requests.send(Request::ModuleCopy(id));
+    }
+
+    pub fn module_share(&self, module: Module) {
+        let _ = self.requests.send(Request::ModuleShare(module));
     }
 
     pub(crate) fn monochrome_status(&self) {

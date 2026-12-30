@@ -18,6 +18,7 @@ const SOURCES: &[(&str, &str)] = icon_files!(
     "repeatOne", "search", "searchFilled", "settings", "share", "shuffle", "sidebar", "sidebarExpand", "skipTriangle",
     "skipTriangleBack", "sparkles", "swap", "volume", "winMin", "winMax", "winRestore", "winClose", "lock", "link", "update", "chart",
     "grid", "list", "check", "info", "graphicEq", "pip", "notch", "notchEarLeft", "notchEarRight",
+    "fileZip", "fileCsv", "youtube", "spotify", "appleMusic", "tidal", "plug",
 );
 
 pub struct Icons {

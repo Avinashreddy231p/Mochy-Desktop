@@ -8,6 +8,7 @@ use crate::gfx::{Color, TextStyle, Weight};
 pub const BG: Color = Color::BLACK;
 pub const PANEL: Color = Color::hex(0x101012);
 pub const SURFACE: Color = Color::hex(0x18181b);
+pub const SETTINGS_CARD: Color = SURFACE;
 pub const SURFACE_HOVER: Color = Color::hex(0x222226);
 pub const PILL_ACTIVE: Color = Color::hex(0x2e2e32);
 pub const SWITCH_ON: Color = PILL_ACTIVE;

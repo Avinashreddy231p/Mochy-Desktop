@@ -67,7 +67,7 @@ fn over<'a>(ui: &mut Ui, around: &mut Around<'_>, result: &Result<std::sync::Arc
         rows = rows.child(action_row(ui, id("imp-copy"), "share", tr_str("Copy songs not found").into(), None));
     }
     let lines = numbers(summary).into_iter().map(|(label, value)| number_line(label, value));
-    let head = text(tr(format!("Your music from {} is here", summary.label).into()).into_owned(), bold(15.0, *TEXT));
+    let head = text(tr(format!("Your music from {} is here", summary.label).into()).into_owned(), bold(15.0, TEXT));
     let words = col().w_full().px(14.0).py(14.0).gap(7.0).child(head).children(lines.collect::<Vec<_>>());
     let unread = (!unread.is_empty()).then(|| words_card(tr(format!("Couldn't read {}", unread.join(", ")).into()).into_owned(), true));
     card.child(plain_card().child(words)).child_opt(unread).child(rows).child_opt(missing(ui, &summary.missing, around.tall))
@@ -88,7 +88,7 @@ fn numbers(summary: &Summary) -> Vec<(&'static str, usize)> {
 }
 
 fn number_line<'a>(label: &'static str, value: usize) -> El<'a> {
-    row().w_full().justify_between().child(text(label, font(13.0, *TEXT_SECONDARY))).child(text(value.to_string(), bold(13.0, *TEXT)))
+    row().w_full().justify_between().child(text(label, font(13.0, TEXT_SECONDARY))).child(text(value.to_string(), bold(13.0, TEXT)))
 }
 
 fn missing<'a>(ui: &mut Ui, missing: &[Track], tall: f32) -> Option<El<'a>> {
@@ -102,8 +102,8 @@ fn missing<'a>(ui: &mut Ui, missing: &[Track], tall: f32) -> Option<El<'a>> {
             .px(14.0)
             .gap(2.0)
             .justify_center()
-            .child(text(track.title.clone(), bold(13.5, *TEXT).lines(1)))
-            .child(text(track.artist.clone(), font(11.5, *TEXT_SECONDARY).lines(1)))
+            .child(text(track.title.clone(), bold(13.5, TEXT).lines(1)))
+            .child(text(track.artist.clone(), font(11.5, TEXT_SECONDARY).lines(1)))
     });
     Some(col().w_full().child(section_title("Not found")).child(plain_card().child(rows)))
 }

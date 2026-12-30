@@ -16,6 +16,7 @@ pub(crate) enum Category {
     Devices,
     Integrations,
     Modules,
+    Import,
     Profiles,
     Local,
     Advanced,
@@ -23,7 +24,7 @@ pub(crate) enum Category {
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 13] = [
+    pub(crate) const ALL: [Category; 14] = [
         Category::AudioLab,
         Category::Playback,
         Category::NowPlaying,
@@ -31,6 +32,7 @@ impl Category {
         Category::Appearance,
         Category::Integrations,
         Category::Modules,
+        Category::Import,
         Category::Storage,
         Category::Devices,
         Category::Profiles,
@@ -50,6 +52,7 @@ impl Category {
             Self::Devices => "Device integration",
             Self::Integrations => "Integrations",
             Self::Modules => "Modules",
+            Self::Import => "Import & Sync",
             Self::Profiles => "Profiles",
             Self::Local => "Local music",
             Self::Advanced => "Advanced",
@@ -68,6 +71,7 @@ impl Category {
             Self::Devices => "swap",
             Self::Integrations => "share",
             Self::Modules => "flask",
+            Self::Import => "download",
             Self::Profiles => "artist",
             Self::Local => "music",
             Self::Advanced => "settings",
@@ -86,6 +90,7 @@ impl Category {
             "devices" | "link" => Some(Self::Devices),
             "integrations" | "discord" | "scrobble" | "lastfm" => Some(Self::Integrations),
             "modules" | "module" => Some(Self::Modules),
+            "import" | "sync" => Some(Self::Import),
             "profiles" | "profile" => Some(Self::Profiles),
             "local" => Some(Self::Local),
             "advanced" => Some(Self::Advanced),

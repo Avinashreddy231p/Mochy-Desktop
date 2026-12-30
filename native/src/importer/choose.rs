@@ -40,7 +40,7 @@ impl ImporterUi {
         }
         let title = tr(format!("{} in your library", lists.len()).into()).into_owned();
         let rows = long_list(ui, id("imp-lists"), lists.len(), ROW, around.tall, |ui, i| self.list_row(ui, i, &lists[i], around));
-        page.child(text(title, bold(12.5, *TEXT_SECONDARY).tracking(0.01)).margin(18.0, 0.0, 8.0, 8.0)).child(plain_card().child(rows))
+        page.child(text(title, bold(12.5, TEXT_SECONDARY).tracking(0.01)).margin(18.0, 0.0, 8.0, 8.0)).child(plain_card().child(rows))
     }
 
     fn list_row<'a>(&self, ui: &mut Ui, index: usize, list: &Listed, around: &mut Around<'_>) -> El<'a> {

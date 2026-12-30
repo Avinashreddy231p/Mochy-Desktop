@@ -407,6 +407,9 @@ pub struct PlaylistSummary {
     // a device's playlist the listener chose to see among their own playlists and in the sidebar
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_my_playlists: bool,
+    // whether this playlist is synced with YouTube Music
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_youtube: bool,
 }
 
 // balanced affinity score combining play count and listening minutes so neither short skits nor long loops dominate
@@ -1483,6 +1486,7 @@ impl Library {
                     device_name: None,
                     device_id: None,
                     in_my_playlists: false,
+                    on_youtube: p.extra.get("youtubeId").and_then(|v| v.as_str()).is_some(),
                 }
             })
             .collect();
@@ -1508,6 +1512,7 @@ impl Library {
                 device_name: Some(p.device_name.clone()),
                 device_id: Some(p.device_id.clone()),
                 in_my_playlists: store.shown_mirrored.contains(&p.id),
+                on_youtube: false,
             })
             .collect();
 

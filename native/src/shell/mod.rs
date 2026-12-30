@@ -27,11 +27,17 @@ mod queue;
 mod remote;
 pub(crate) mod hangul;
 pub(crate) mod romanize;
-mod settings;
+pub(crate) mod settings;
 #[cfg(target_os = "windows")]
 mod smtc_bridge;
 mod settings_integrations;
 mod settings_modules;
+mod module_details;
+mod module_hub;
+mod module_options;
+mod module_parts;
+mod module_shelf;
+mod module_store_page;
 mod module_theme;
 mod module_pages;
 mod module_motion;
@@ -882,6 +888,11 @@ impl Shell {
                 self.modules.list = list;
             }
             Reply::ModuleCatalog(result) => self.modules.accept_catalog(result),
+            Reply::ModuleChecked { id, result } => self.modules.accept_check(id, result),
+            Reply::ModuleCopied(id) => {
+                self.modules.go(settings_modules::Page::Module(id));
+                self.toast("Your own copy is on.".into());
+            }
             Reply::MonochromeStatus(status) => {
                 self.modules.accept_monochrome(status);
             }

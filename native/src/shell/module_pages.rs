@@ -88,7 +88,7 @@ fn element<'a>(shell: &mut Shell, ui: &mut Ui, module: Option<&Module>, block: &
         "setting" => {
             let module = module?;
             let (index, setting) = module.settings.iter().enumerate().find(|(_, setting)| block["key"] == setting.key)?;
-            super::settings_modules::setting_row(shell, ui, module, setting, 4096, index)
+            super::module_options::option_row(shell, ui, module, setting, index)
         }
         "styles" => player_styles(shell, ui, module?, key),
         "image" => {

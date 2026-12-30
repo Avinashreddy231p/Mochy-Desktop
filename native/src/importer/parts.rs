@@ -23,8 +23,8 @@ pub(super) fn line<'a>(ui: &mut Ui, me: Id, face: El<'a>, title: String, hint: O
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
-        .child(text(title, bold(14.0, *TEXT).lines(1)))
-        .child_opt(hint.map(|hint| text(hint, font(11.5, *TEXT_SECONDARY).lines(2))));
+        .child(text(title, bold(14.0, TEXT).lines(1)))
+        .child_opt(hint.map(|hint| text(hint, font(11.5, TEXT_SECONDARY).lines(2))));
     row().id(me).w_full().min_h(56.0).px(14.0).py(9.0).gap(13.0).radius(20.0).bg(Color::WHITE.with_alpha(0.05 * lit)).child(face).child(words).child_opt(end)
 }
 
@@ -41,14 +41,14 @@ pub(super) fn action_row<'a>(ui: &mut Ui, me: Id, picture: &'static str, title: 
 
 // a card with only words on it
 pub(super) fn words_card<'a>(message: String, is_wrong: bool) -> El<'a> {
-    let color = if is_wrong { WRONG } else { *TEXT };
+    let color = if is_wrong { WRONG } else { TEXT };
     plain_card().child(div().w_full().px(14.0).py(12.0).child(text(message, font(14.0, color).line_height(1.45))))
 }
 
 // a card for something that's going on, done says how far it is when that's known
 pub(super) fn busy_card<'a>(ui: &mut Ui, title: String, hint: Option<String>, done: Option<f32>) -> El<'a> {
-    let hint = hint.map(|hint| text(hint, font(12.5, *TEXT_SECONDARY).line_height(1.4)));
-    plain_card().child(col().w_full().px(14.0).py(14.0).gap(11.0).child(text(title, bold(15.0, *TEXT))).child(bar(ui, done, 5.0)).child_opt(hint))
+    let hint = hint.map(|hint| text(hint, font(12.5, TEXT_SECONDARY).line_height(1.4)));
+    plain_card().child(col().w_full().px(14.0).py(14.0).gap(11.0).child(text(title, bold(15.0, TEXT))).child(bar(ui, done, 5.0)).child_opt(hint))
 }
 
 pub(crate) fn bar<'a>(ui: &mut Ui, done: Option<f32>, height: f32) -> El<'a> {
@@ -78,7 +78,7 @@ pub(crate) fn bar<'a>(ui: &mut Ui, done: Option<f32>, height: f32) -> El<'a> {
 
 // a small note under a card
 pub(super) fn note<'a>(line: String) -> El<'a> {
-    text(line, font(12.0, *TEXT_SECONDARY).line_height(1.45)).margin(9.0, 8.0, 0.0, 8.0)
+    text(line, font(12.0, TEXT_SECONDARY).line_height(1.45)).margin(9.0, 8.0, 0.0, 8.0)
 }
 
 // the round box at the end of a playlist, white with a tick once it's picked
