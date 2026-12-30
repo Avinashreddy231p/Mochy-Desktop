@@ -1248,7 +1248,19 @@ pub struct YoutubeVideoPlayer {
 
 impl YoutubeVideoPlayer {
     pub fn start(song_id: String, stream: VideoStreamInfo, high_quality: bool, wake: Wake) -> Self {
-        let side = if high_quality { crate::canvas::FRAME_SIZE_HQ } else { crate::canvas::FRAME_SIZE_LQ };
+        // Preserve the video's native widescreen aspect ratio instead of crushing 16:9 1080p into a square 768x768 canvas texture
+        let max_w = if high_quality { 1280u32 } else { 854u32 };
+        let (src_w, src_h) = if stream.width > 0 && stream.height > 0 {
+            (stream.width, stream.height)
+        } else {
+            (1280, 720)
+        };
+        let (width, height) = if src_w > max_w {
+            let h = ((src_h as f32 * (max_w as f32 / src_w as f32)).round() as u32).max(2);
+            (max_w & !1, h & !1)
+        } else {
+            (src_w.max(2) & !1, src_h.max(2) & !1)
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let visible = Arc::new(AtomicBool::new(true));
         let hibernate_now = Arc::new(AtomicBool::new(false));
@@ -1266,12 +1278,12 @@ impl YoutubeVideoPlayer {
             latest_edges.clone(),
         );
         let _ = std::thread::Builder::new().name("mochy-yt-video".into()).spawn(move || {
-            run_yt_video(stream, side, side, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
+            run_yt_video(stream, width, height, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
         });
         Self {
             song_id,
-            width: side,
-            height: side,
+            width,
+            height,
             stop,
             visible,
             hibernate_now,
