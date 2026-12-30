@@ -9,10 +9,14 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long any single client gets before the ladder moves on.
-const PER_CLIENT_TIMEOUT: Duration = Duration::from_secs(6);
+const PER_CLIENT_TIMEOUT: Duration = Duration::from_millis(3500);
 
 /// How long a gated/failing client stays demoted at the back of the ladder.
 const GATE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+
+/// How long resolved direct video URLs stay cached in memory.
+const STREAM_CACHE_TTL: Duration = Duration::from_secs(20 * 60);
+const STREAM_CACHE_CAP: usize = 64;
 
 pub const ANDROID_VR_1_65_10: YouTubeClient = YouTubeClient {
     name: "ANDROID_VR",
@@ -109,17 +113,56 @@ fn mark_gated(key: &'static str) {
     map.insert(key, Instant::now() + GATE_COOLDOWN);
 }
 
+fn last_winner() -> &'static Mutex<Option<&'static str>> {
+    static WINNER: OnceLock<Mutex<Option<&'static str>>> = OnceLock::new();
+    WINNER.get_or_init(|| Mutex::new(None))
+}
+
+fn stream_cache() -> &'static Mutex<HashMap<(String, u32), (VideoStreamInfo, Instant)>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u32), (VideoStreamInfo, Instant)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_stream(video_id: &str, max_height: u32) -> Option<VideoStreamInfo> {
+    let mut cache = stream_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let key = (video_id.to_string(), max_height);
+    match cache.get(&key) {
+        Some((info, expires_at)) if Instant::now() < *expires_at => Some(info.clone()),
+        Some(_) => {
+            cache.remove(&key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn store_stream(video_id: &str, max_height: u32, info: &VideoStreamInfo) {
+    let mut cache = stream_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    cache.retain(|_, (_, exp)| now < *exp);
+    if cache.len() >= STREAM_CACHE_CAP {
+        if let Some(oldest) = cache.iter().min_by_key(|(_, (_, exp))| *exp).map(|(k, _)| k.clone()) {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert((video_id.to_string(), max_height), (info.clone(), now + STREAM_CACHE_TTL));
+}
+
 fn ordered_ladder() -> Vec<(&'static str, &'static YouTubeClient)> {
-    let (mut fresh, mut demoted) = (Vec::new(), Vec::new());
+    let winner = *last_winner().lock().unwrap_or_else(|e| e.into_inner());
+    let (mut top, mut fresh, mut demoted) = (Vec::new(), Vec::new(), Vec::new());
     for &(key, client) in VIDEO_LADDER {
         if is_gated(key) {
             demoted.push((key, client));
+        } else if winner == Some(key) {
+            top.push((key, client));
         } else {
             fresh.push((key, client));
         }
     }
-    fresh.extend(demoted);
-    fresh
+    top.extend(fresh);
+    top.extend(demoted);
+    top
 }
 
 /// Resolves a playable adaptive H.264 MP4 video stream using Flow-Desktop's multi-client ladder.
@@ -128,6 +171,9 @@ pub async fn resolve_video_stream(
     video_id: &str,
     max_height: u32,
 ) -> Result<VideoStreamInfo, String> {
+    if let Some(hit) = cached_stream(video_id, max_height) {
+        return Ok(hit);
+    }
     for (key, client) in ordered_ladder() {
         let attempt = tokio::time::timeout(
             PER_CLIENT_TIMEOUT,
@@ -135,7 +181,11 @@ pub async fn resolve_video_stream(
         )
         .await;
         match attempt {
-            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Ok(stream)) => {
+                *last_winner().lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+                store_stream(video_id, max_height, &stream);
+                return Ok(stream);
+            }
             Ok(Err(err)) => {
                 if err.contains("LOGIN_REQUIRED") || err.contains("bot") || err.contains("403") {
                     mark_gated(key);
