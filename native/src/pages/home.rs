@@ -1,6 +1,6 @@
 // the home page, a full bleed hero carousel and then youtube music's own home shelves over the ambient wash
 
-use super::artwork::CoverStyle;
+use super::drawn_cover::Drawn;
 use super::hero::{Hero, HeroAction, Personal};
 use super::sections::{self, Look, Own, Row};
 use super::shelves::{self, Frame};
@@ -124,7 +124,7 @@ impl Home {
     }
 
     // updates the hero carousel cards, transitions, gacha spin, and swipe/click input
-    pub fn update_hero(&mut self, ui: &mut Ui, current: Option<&SongItem>, playing: bool, time: f32) -> HeroAction {
+    pub fn update_hero(&mut self, ui: &mut Ui, current: Option<&SongItem>, playing: bool, time: f32, auto_turn: bool) -> HeroAction {
         let page = match &self.feed {
             Feed::Ready(p) => Some(p),
             _ => None,
@@ -136,7 +136,7 @@ impl Home {
         self.hero.sync(page, current, personal, time);
         self.hero.measure(ui);
         let scroll_p = (ui.scroll_offset(id("home")) / self.hero.height()).clamp(0.0, 1.0);
-        self.hero.update(ui, current, playing, scroll_p, time)
+        self.hero.update(ui, current, playing, scroll_p, time, auto_turn)
     }
 
     // the moving colour wash behind the page while it loads, and once the feed is in the page under the hero stays black
