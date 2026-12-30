@@ -2707,50 +2707,158 @@ async fn append_playlist_pages(innertube: &InnerTube, songs: &mut Vec<SongItem>,
     true
 }
 
+async fn resolve_album_browse_id(innertube: &InnerTube, spec: &str) -> Option<String> {
+    let mut parts = spec.splitn(3, '|');
+    let title_q = parts.next().unwrap_or("").trim();
+    let artist_q = parts.next().unwrap_or("").trim();
+    let song_q = parts.next().unwrap_or("").trim();
+
+    let norm = |s: &str| -> String {
+        s.to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let strip_parens = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut depth = 0usize;
+        for ch in s.chars() {
+            match ch {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                _ if depth == 0 => out.push(ch),
+                _ => {}
+            }
+        }
+        out
+    };
+    let core_words = |s: &str| -> Vec<String> {
+        let stop = [
+            "original", "motion", "picture", "soundtrack", "ost", "deluxe", "edition", "album",
+            "the", "ep", "single", "remastered", "expanded", "version", "from", "with", "feat",
+            "ft", "and", "of", "in", "a", "an",
+        ];
+        norm(&strip_parens(s))
+            .split_whitespace()
+            .filter(|w| !stop.contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+
+    let title_needle = norm(title_q);
+    let core_needle = core_words(title_q);
+    let artist_needle = norm(artist_q);
+
+    // 1. try album search with strict core-title matching (never fall back to an unrelated OST)
+    let album_query = if artist_q.is_empty() {
+        title_q.to_string()
+    } else {
+        format!("{title_q} {artist_q}")
+    };
+    if let Ok(res) = innertube.search(&album_query, "albums").await {
+        let mut best: Option<(i32, String)> = None;
+        for item in res.items {
+            if let YTItem::Album(a) = item {
+                if a.browse_id.trim().is_empty() {
+                    continue;
+                }
+                let cand_title = norm(&a.title);
+                let cand_core = core_words(&a.title);
+                let full_eq = !title_needle.is_empty() && cand_title == title_needle;
+                let artist_ok = !artist_needle.is_empty()
+                    && a.artists.iter().any(|ar| {
+                        let an = norm(&ar.name);
+                        !an.is_empty() && (an == artist_needle || an.contains(&artist_needle) || artist_needle.contains(&an))
+                    });
+                let overlap = core_needle.iter().filter(|w| cand_core.contains(w)).count();
+                let core_all_match = !core_needle.is_empty() && overlap == core_needle.len();
+
+                if full_eq && artist_ok {
+                    return Some(a.browse_id);
+                }
+                let mut score = 0i32;
+                if full_eq {
+                    score += 100;
+                } else if core_all_match {
+                    score += 60;
+                } else if overlap > 0 && overlap * 2 >= core_needle.len() {
+                    score += 25 + (overlap as i32) * 8;
+                } else {
+                    continue;
+                }
+                if artist_ok {
+                    score += 40;
+                }
+                if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best = Some((score, a.browse_id));
+                }
+            }
+        }
+        if let Some((score, id)) = best {
+            if score >= 60 {
+                return Some(id);
+            }
+        }
+    }
+
+    // 2. soundtrack singles / mismatched local tags: look up the song itself and grab its album id
+    let song_seed = if !song_q.is_empty() { song_q } else { title_q };
+    let song_query = if artist_q.is_empty() {
+        song_seed.to_string()
+    } else {
+        format!("{song_seed} {artist_q}")
+    };
+    let song_core = core_words(song_seed);
+    if let Ok(res) = innertube.search(&song_query, "songs").await {
+        let mut best: Option<(i32, String)> = None;
+        for item in res.items {
+            if let YTItem::Song(s) = item {
+                let Some(alb) = s.album.as_ref().filter(|al| !al.id.trim().is_empty()) else {
+                    continue;
+                };
+                let s_core = core_words(&s.title);
+                let overlap = song_core.iter().filter(|w| s_core.contains(w)).count();
+                let artist_ok = !artist_needle.is_empty()
+                    && s.artists.iter().any(|ar| {
+                        let an = norm(&ar.name);
+                        !an.is_empty() && (an == artist_needle || an.contains(&artist_needle) || artist_needle.contains(&an))
+                    });
+                let mut score = 0i32;
+                if !song_core.is_empty() && overlap == song_core.len() {
+                    score += 60;
+                } else if overlap > 0 {
+                    score += (overlap as i32) * 15;
+                }
+                if artist_ok {
+                    score += 40;
+                }
+                if norm(&alb.name) == title_needle {
+                    score += 20;
+                }
+                if score >= 40 && best.as_ref().is_none_or(|(sc, _)| score > *sc) {
+                    best = Some((score, alb.id.clone()));
+                }
+            }
+        }
+        if let Some((_, id)) = best {
+            return Some(id);
+        }
+    }
+
+    None
+}
+
 async fn load_collection(innertube: &InnerTube, library: &Library, id: &CollectionId) -> Result<Collection, String> {
     let sorry = |_| "Couldn't open this. Check your connection and try again.".to_string();
     match id {
         CollectionId::Album(browse_id) => {
             let resolved_id = if let Some(spec) = browse_id.strip_prefix("lookup:") {
-                let (title_q, artist_q) = spec.split_once('|').unwrap_or((spec, ""));
-                let title_needle = title_q.trim().to_lowercase();
-                let artist_needle = artist_q.trim().to_lowercase();
-                let query = if artist_q.trim().is_empty() {
-                    title_q.trim().to_string()
-                } else {
-                    format!("{} {}", title_q.trim(), artist_q.trim())
-                };
-                let found = innertube.search(&query, "albums").await.ok().and_then(|res| {
-                    let mut title_match = None;
-                    let mut fallback = None;
-                    for item in res.items {
-                        if let YTItem::Album(a) = item {
-                            if a.browse_id.trim().is_empty() {
-                                continue;
-                            }
-                            let t_eq = a.title.trim().to_lowercase() == title_needle;
-                            let a_eq = !artist_needle.is_empty()
-                                && a.artists.iter().any(|ar| {
-                                    let an = ar.name.trim().to_lowercase();
-                                    an == artist_needle || an.contains(&artist_needle) || artist_needle.contains(&an)
-                                });
-                            if t_eq && a_eq {
-                                return Some(a.browse_id);
-                            }
-                            if t_eq && title_match.is_none() {
-                                title_match = Some(a.browse_id.clone());
-                            }
-                            if fallback.is_none() {
-                                fallback = Some(a.browse_id);
-                            }
-                        }
-                    }
-                    title_match.or(fallback)
-                });
-                match found {
-                    Some(id) => id,
-                    None => return Err("Couldn't find this album on YouTube Music.".to_string()),
-                }
+                resolve_album_browse_id(innertube, spec)
+                    .await
+                    .ok_or_else(|| "Couldn't find this album on YouTube Music.".to_string())?
             } else {
                 browse_id.clone()
             };

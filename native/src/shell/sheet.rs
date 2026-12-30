@@ -581,13 +581,18 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         (Act::ViewAlbum, Target::Song { song, .. }) => match song.album.clone() {
             Some(album) => {
                 shell.full_open = false;
+                if album.id.trim().is_empty() && (song.source.as_deref() == Some("local") || shell.local.tracks.iter().any(|t| t.album.trim().eq_ignore_ascii_case(album.name.trim()))) {
+                    if shell.open_local_album(&album.name) {
+                        return;
+                    }
+                }
                 let aid = if album.id.trim().is_empty() {
                     let lead = mochy_core::local::expand_artist_refs(&song.artists, &super::settings_prefs::artist_separators(&shell.settings))
                         .into_iter()
                         .next()
                         .map(|a| a.name)
                         .unwrap_or_default();
-                    format!("lookup:{}|{lead}", album.name.trim())
+                    format!("lookup:{}|{lead}|{}", album.name.trim(), song.title.trim())
                 } else {
                     album.id
                 };

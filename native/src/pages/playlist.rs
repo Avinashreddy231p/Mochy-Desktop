@@ -83,6 +83,8 @@ pub enum ViewMode {
     Compact,
     Masonry,
     Pinterest,
+    Albums,
+    Artists,
 }
 
 impl ViewMode {
@@ -106,6 +108,7 @@ pub struct PlaylistUiState {
     pub analytics: Option<Box<PlaylistAnalytics>>,
     pub analytics_loading: bool,
     pub attribution: AttributionMode,
+    pub show_more_like: bool,
     pub undo: Option<UndoEntry>,
     pub selecting: bool,
     pub selected: HashSet<String>,
@@ -144,6 +147,7 @@ impl PlaylistUiState {
             self.full_stats = false;
             self.analytics = None;
             self.analytics_loading = false;
+            self.show_more_like = false;
             self.selecting = false;
             self.selected.clear();
             self.add_picker_open = false;
@@ -171,6 +175,8 @@ impl PlaylistUiState {
             (ViewMode::Masonry, true) => id("pl-rows-masonry-h"),
             (ViewMode::Pinterest, false) => id("pl-rows-pinterest"),
             (ViewMode::Pinterest, true) => id("pl-rows-pinterest-h"),
+            (ViewMode::Albums, _) => id("pl-rows-albums"),
+            (ViewMode::Artists, _) => id("pl-rows-artists"),
         }
     }
 }
@@ -207,6 +213,7 @@ pub enum Action {
     UndoRemove(String, String, Vec<SongItem>),
     AddSongsToPlaylist(Vec<SongItem>, String, String),
     NewPlaylistWithSongs(Vec<SongItem>),
+    OpenPlaylist(Opened),
 }
 
 // lightweight summary stats computed on the fly for the compact hero + stats card
@@ -458,6 +465,8 @@ pub fn view<'a>(
     let view_compact_id = id("pl-view-compact");
     let view_masonry_id = id("pl-view-masonry");
     let view_pinterest_id = id("pl-view-pinterest");
+    let view_albums_id = id("pl-view-albums");
+    let view_artists_id = id("pl-view-artists");
     let dir_toggle_id = id("pl-grid-dir");
 
     if ui.clicked(search_open_id) {
@@ -488,6 +497,12 @@ pub fn view<'a>(
     }
     if ui.clicked(view_pinterest_id) {
         state.view_mode = ViewMode::Pinterest;
+    }
+    if ui.clicked(view_albums_id) {
+        state.view_mode = ViewMode::Albums;
+    }
+    if ui.clicked(view_artists_id) {
+        state.view_mode = ViewMode::Artists;
     }
     if state.view_mode.is_grid() && ui.clicked(dir_toggle_id) {
         state.horizontal_grid = !state.horizontal_grid;
@@ -656,7 +671,7 @@ pub fn view<'a>(
     // hero button clicks
     let play_id = id("pl-play");
     let shuffle_id = id("pl-shuffle");
-    let edit_id = id("pl-edit");
+    let swap_id = id("pl-swap-card");
     let edit_cover_id = id("pl-edit-cover");
     let more_id = id("pl-more");
     let local_id = id("pl-add-local");
@@ -668,7 +683,10 @@ pub fn view<'a>(
     if !visible_indices.is_empty() && ui.clicked(shuffle_id) {
         action = Action::Shuffle(ordered_songs());
     }
-    if editable && (ui.clicked(edit_id) || ui.clicked(edit_cover_id)) {
+    if ui.clicked(swap_id) {
+        state.show_more_like = !state.show_more_like;
+    }
+    if editable && ui.clicked(edit_cover_id) {
         action = Action::Edit(pid.clone());
     }
     let can_add_local = !editable && pid != LOCAL_LIKED_ID && collection.is_some_and(|c| !c.songs.is_empty());
@@ -699,17 +717,17 @@ pub fn view<'a>(
         action = Action::PlaylistMenu(more_id, true);
     }
 
-    // responsive split: only side-by-side when both width AND height fit cleanly with zero clipping
-    let usable = (frame.width - frame.content_x - frame.gutter).max(260.0);
-    let split = usable >= 860.0 && area.h >= 540.0;
-    let left_w = if split { (usable * 0.32).clamp(306.0, 352.0) } else { usable };
-    let avail_h = (area.h - frame.top - frame.bottom).max(360.0);
+    // responsive split: only side-by-side when both width AND actual available height fit cleanly with zero clipping
+    let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
+    let avail_h = (area.h - frame.top - frame.bottom).max(320.0);
+    let split = usable >= 860.0 && avail_h >= 540.0;
+    let left_w = if split { (usable * 0.31).clamp(296.0, 352.0) } else { usable };
     let cover_size = if split {
-        let by_width = left_w - CARD_PAD * 2.0 - 44.0;
-        let by_height = (avail_h - 422.0).max(112.0);
-        by_width.min(by_height).clamp(112.0, 224.0)
+        let by_width = left_w - CARD_PAD * 2.0 - 48.0;
+        let by_height = (avail_h - 468.0).max(96.0);
+        by_width.min(by_height).clamp(96.0, 218.0)
     } else {
-        156.0
+        (usable * 0.38).clamp(112.0, 164.0)
     };
 
     // metadata strings
@@ -832,9 +850,13 @@ pub fn view<'a>(
                 .child(dl_inner),
         );
     }
-    if editable {
-        actions_row = actions_row.child(circle_btn(ui, edit_id, "edit", TEXT));
-    } else if can_add_local {
+    actions_row = actions_row.child(circle_btn(
+        ui,
+        swap_id,
+        if state.show_more_like { "chart" } else { "playlistPlay" },
+        TEXT,
+    ));
+    if !editable && can_add_local {
         actions_row = actions_row.child(circle_btn(ui, local_id, "plus", TEXT));
     }
     actions_row = actions_row.child(circle_btn(ui, more_id, "more", TEXT));
@@ -861,6 +883,7 @@ pub fn view<'a>(
     let creator_lit = if can_open_profile { hover(ui, creator_id) } else { 0.0 };
     let hero_base = col()
         .w_full()
+        .clip()
         .radius(CARD_RADIUS)
         .bg(SURFACE.with_alpha(0.86))
         .stroke(1.0, Color::WHITE.with_alpha(0.08 + 0.14 * (1.0 - motion.hero_progress)))
@@ -938,10 +961,15 @@ pub fn view<'a>(
         )
         .child(actions_row);
 
-    // compact metric card anchored flush to the bottom of the left column
-    let compact_stats_card = build_compact_stats_card(ui, &stats, rank_stat, activity)
-        .offset(0.0, 12.0 * (1.0 - motion.stats_progress))
-        .opacity(motion.stats_progress.clamp(0.0, 1.0));
+    // compact bottom-left bento card: toggles cleanly between Stats and More like this via the Swap button
+    let more_like_card = build_more_like_card(ui, covers, pid_str, snap, &mut state.show_more_like, &mut action);
+    let compact_stats_card = if state.show_more_like {
+        more_like_card
+    } else {
+        build_compact_stats_card(ui, &stats, rank_stat, activity)
+    }
+    .offset(0.0, 12.0 * (1.0 - motion.stats_progress))
+    .opacity(motion.stats_progress.clamp(0.0, 1.0));
 
     // unified STICKY toolbar inside the right Tracks bento card
     let show_search = state.search_open || !state.search.is_empty();
@@ -1164,7 +1192,9 @@ pub fn view<'a>(
         .child(view_seg(ui, view_comfort_id, "list", ViewMode::Comfort))
         .child(view_seg(ui, view_compact_id, "swap", ViewMode::Compact))
         .child(view_seg(ui, view_masonry_id, "grid", ViewMode::Masonry))
-        .child(view_seg(ui, view_pinterest_id, "sparkles", ViewMode::Pinterest));
+        .child(view_seg(ui, view_pinterest_id, "sparkles", ViewMode::Pinterest))
+        .child(view_seg(ui, view_albums_id, "album", ViewMode::Albums))
+        .child(view_seg(ui, view_artists_id, "artist", ViewMode::Artists));
 
     let dir_lit = hover(ui, dir_toggle_id);
     let right_controls = row()
@@ -1344,10 +1374,12 @@ pub fn view<'a>(
         .child_opt(undo_banner);
 
     let list_id = state.active_list_id();
+    let est_right_w = if split { (usable - left_w - BENTO_GAP - 28.0).max(200.0) } else { (usable - 28.0).max(200.0) };
     let right_inner_w = ui
         .rect(list_id)
-        .map(|r| (r.w - 28.0).max(200.0))
-        .unwrap_or_else(|| if split { (usable - left_w - BENTO_GAP - 28.0).max(240.0) } else { (usable - 28.0).max(240.0) });
+        .map(|r| (r.w - 28.0).max(160.0))
+        .filter(|&w| (w - est_right_w).abs() < 260.0)
+        .unwrap_or(est_right_w);
     let toolbar_h = 97.0
         + if state.filter_open { 34.0 } else { 0.0 }
         + if state.selecting { 50.0 } else { 0.0 }
@@ -1359,7 +1391,22 @@ pub fn view<'a>(
         .map(|r| r.h)
         .filter(|&h| h > 80.0)
         .unwrap_or(fallback_h);
-    let scroll_list = if state.view_mode.is_grid() {
+    let scroll_list = if matches!(state.view_mode, ViewMode::Albums | ViewMode::Artists) {
+        build_grouped_scroll(
+            ui,
+            covers,
+            loaded,
+            all_songs,
+            &visible_indices,
+            &query,
+            state.filter,
+            state.view_mode == ViewMode::Artists,
+            snap,
+            list_id,
+            right_inner_w,
+            &mut action,
+        )
+    } else if state.view_mode.is_grid() {
         build_masonry_scroll(
             ui,
             covers,
@@ -1459,6 +1506,197 @@ pub fn view<'a>(
             .child(tracks_card);
         (root, action)
     }
+}
+
+fn clean_artist_names(song: &SongItem) -> String {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(song.artists.len());
+    for a in &song.artists {
+        let name = a.name.trim();
+        if !name.is_empty() && seen.insert(name.to_lowercase()) {
+            out.push(name);
+        }
+    }
+    out.join(", ")
+}
+
+fn build_more_like_card<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    current_pid: &str,
+    snap: Option<&LibrarySnapshot>,
+    show_more_like: &mut bool,
+    action: &mut Action,
+) -> El<'a> {
+    struct PlCard {
+        id: String,
+        name: String,
+        meta: String,
+        cover: Option<String>,
+        is_liked: bool,
+        rank: Option<usize>,
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut others: Vec<PlCard> = Vec::new();
+    if let Some(sn) = snap {
+        if current_pid != LOCAL_LIKED_ID && !sn.liked_songs.is_empty() && seen.insert(LOCAL_LIKED_ID.to_string()) {
+            let count = sn.liked_songs.len();
+            others.push(PlCard {
+                id: LOCAL_LIKED_ID.to_string(),
+                name: "Liked songs".to_string(),
+                meta: if count == 1 { "1 track".into() } else { format!("{count} tracks") },
+                cover: sn.liked_songs.first().map(|s| s.thumbnail.clone()).filter(|u| !u.is_empty()),
+                is_liked: true,
+                rank: sn.playlist_stats.get(LOCAL_LIKED_ID).filter(|r| r.rank > 0).map(|r| r.rank),
+            });
+        }
+        for pl in sn.playlists.iter().chain(sn.device_playlists.iter()) {
+            if pl.id == current_pid || !seen.insert(pl.id.clone()) {
+                continue;
+            }
+            let count = pl.song_ids.len();
+            let cover = pl
+                .cover
+                .clone()
+                .filter(|u| !u.is_empty())
+                .or_else(|| pl.covers.first().cloned().filter(|u| !u.is_empty()));
+            let meta = if let Some(dev) = pl.device_name.as_deref() {
+                format!("{dev} · {count}")
+            } else if count == 1 {
+                "1 track".to_string()
+            } else {
+                format!("{count} tracks")
+            };
+            others.push(PlCard {
+                id: pl.id.clone(),
+                name: pl.name.clone(),
+                meta,
+                cover,
+                is_liked: false,
+                rank: sn.playlist_stats.get(&pl.id).filter(|r| r.rank > 0).map(|r| r.rank),
+            });
+        }
+    }
+
+    let hdr_swap_id = id("pl-mlt-swap");
+    if ui.clicked(hdr_swap_id) {
+        *show_more_like = false;
+    }
+    let swap_lit = hover(ui, hdr_swap_id);
+
+    let body = if others.is_empty() {
+        row()
+            .w_full()
+            .h(120.0)
+            .radius(11.0)
+            .center()
+            .bg(Color::WHITE.with_alpha(0.03))
+            .stroke(1.0, BORDER_SUBTLE)
+            .pad(10.0, 14.0, 10.0, 14.0)
+            .child(text("No other playlists yet.", font(12.0, TEXT_SECONDARY)).align_center())
+    } else {
+        let mut shelf = row()
+            .scroll_x(id("pl-mlt-scroll"))
+            .w_full()
+            .gap(10.0)
+            .pad(0.0, 2.0, 4.0, 2.0)
+            .align_start();
+        for (i, pl) in others.iter().enumerate() {
+            let cid = id_at("pl-mlt-pl", i);
+            let lit = hover(ui, cid);
+            let press = bounce(ui, cid, 1.0, 0.96);
+            if ui.clicked(cid) {
+                *action = Action::OpenPlaylist(Opened {
+                    id: CollectionId::Playlist(pl.id.clone()),
+                    title: pl.name.clone(),
+                    cover: pl.cover.clone(),
+                });
+            }
+            let art = if let Some(url) = pl.cover.as_deref() {
+                match covers.get(url, 86.0, 86.0) {
+                    Some(img) => image(img).size(86.0, 86.0).radius(10.0).no_shrink(),
+                    None => row()
+                        .size(86.0, 86.0)
+                        .radius(10.0)
+                        .no_shrink()
+                        .center()
+                        .bg(if pl.is_liked { ACCENT.with_alpha(0.18) } else { Color::WHITE.with_alpha(0.06) })
+                        .child(icon(if pl.is_liked { "heart" } else { "music" }, 22.0, if pl.is_liked { ACCENT } else { TEXT_TERTIARY })),
+                }
+            } else {
+                row()
+                    .size(86.0, 86.0)
+                    .radius(10.0)
+                    .no_shrink()
+                    .center()
+                    .bg(if pl.is_liked { ACCENT.with_alpha(0.18) } else { Color::WHITE.with_alpha(0.06) })
+                    .child(icon(if pl.is_liked { "heart" } else { "music" }, 22.0, if pl.is_liked { ACCENT } else { TEXT_TERTIARY }))
+            };
+            let tile = col()
+                .id(cid)
+                .w(98.0)
+                .no_shrink()
+                .pad(6.0, 6.0, 7.0, 6.0)
+                .gap(5.0)
+                .radius(12.0)
+                .bg(Color::WHITE.with_alpha(0.03 + 0.055 * lit))
+                .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.32 * lit) } else { BORDER_SUBTLE })
+                .scale(press)
+                .child(
+                    div()
+                        .size(86.0, 86.0)
+                        .no_shrink()
+                        .radius(10.0)
+                        .clip()
+                        .child(art)
+                        .child_opt(pl.rank.map(|r| {
+                            row()
+                                .absolute(Some(5.0), None, None, Some(5.0))
+                                .h(16.0)
+                                .px(5.0)
+                                .radius(8.0)
+                                .center()
+                                .bg(Color::BLACK.with_alpha(0.68))
+                                .child(text(format!("#{r}"), bold(9.0, Color::WHITE)))
+                        })),
+                )
+                .child(text(pl.name.clone(), bold(11.5, TEXT).lines(1)))
+                .child(text(pl.meta.clone(), font(10.0, TEXT_SECONDARY).lines(1)));
+            shelf = shelf.child(tile);
+        }
+        shelf
+    };
+
+    col()
+        .w_full()
+        .no_shrink()
+        .clip()
+        .radius(CARD_RADIUS)
+        .bg(SURFACE.with_alpha(0.88))
+        .stroke(1.0, BORDER_SUBTLE)
+        .pad(13.0, 14.0, 14.0, 14.0)
+        .gap(9.0)
+        .child(
+            row()
+                .w_full()
+                .align_center()
+                .justify_between()
+                .child(text("More like this", bold(13.0, TEXT)))
+                .child(
+                    row()
+                        .id(hdr_swap_id)
+                        .gap(4.0)
+                        .px(7.0)
+                        .h(22.0)
+                        .radius(11.0)
+                        .align_center()
+                        .bg(SURFACE_HOVER.with_alpha(0.45 + 0.45 * swap_lit))
+                        .child(icon("chart", 10.5, TEXT_SECONDARY.lerp(ACCENT, swap_lit)))
+                        .child(text("Stats", font(11.0, TEXT_SECONDARY.lerp(ACCENT, swap_lit)))),
+                ),
+        )
+        .child(body)
 }
 
 // compact 2x2 metric card with subtle icons and crisp typographic hierarchy
@@ -2039,7 +2277,7 @@ fn build_full_stats_screen<'a>(
                             .min_w(0.0)
                             .gap(3.0)
                             .child(text(tp.song.title.clone(), bold(14.5, TEXT).lines(1)))
-                            .child(text(tp.song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1)))
+                            .child(text(clean_artist_names(&tp.song), font(12.0, TEXT_SECONDARY).lines(1)))
                             .child(text(format!("{} plays · {}{comp}", tp.plays, mochy_core::stats::format_short_duration(tp.listen_ms)), bold(11.5, ACCENT).lines(1))),
                     )
             }
@@ -2373,6 +2611,227 @@ fn build_cover<'a>(
 
 // unified Masonry (captioned) + Pinterest (frameless listen-time-sized) grid with Vertical & Horizontal scroll support
 #[allow(clippy::too_many_arguments)]
+fn build_grouped_scroll<'a>(
+    ui: &mut Ui,
+    covers: &mut Covers<'_>,
+    loaded: Option<&'a Result<Collection, String>>,
+    all_songs: &'a [SongItem],
+    visible_indices: &[usize],
+    query: &str,
+    filter: usize,
+    by_artist: bool,
+    snap: Option<&LibrarySnapshot>,
+    list_id: Id,
+    inner_w: f32,
+    action: &mut Action,
+) -> El<'a> {
+    let scroll = col().scroll_y(list_id).w_full().grow(1.0).min_h(0.0).pad(14.0, 14.0, 22.0, 14.0).gap(12.0);
+    if loaded.is_none() {
+        return scroll.child(
+            row()
+                .w_full()
+                .h(140.0)
+                .center()
+                .child(text("Loading…", font(13.0, TEXT_SECONDARY))),
+        );
+    }
+    if let Some(Err(message)) = loaded {
+        return scroll.child(
+            col()
+                .w_full()
+                .pad(36.0, 20.0, 36.0, 20.0)
+                .align_center()
+                .gap(12.0)
+                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)))
+                .child(
+                    row()
+                        .id(id("pl-retry"))
+                        .h(36.0)
+                        .px(18.0)
+                        .radius(18.0)
+                        .center()
+                        .bg(ACCENT)
+                        .child(text("Try again", bold(13.0, ACCENT_INK))),
+                ),
+        );
+    }
+    if visible_indices.is_empty() {
+        return scroll.child(
+            col()
+                .w_full()
+                .pad(56.0, 24.0, 56.0, 24.0)
+                .align_center()
+                .gap(8.0)
+                .child(icon(if by_artist { "artist" } else { "album" }, 32.0, TEXT_TERTIARY))
+                .child(text(if !query.is_empty() || filter != 0 { "No matching items" } else if by_artist { "No artists yet" } else { "No albums yet" }, bold(15.5, TEXT)))
+                .child(text("Tracks in this playlist will be grouped here.", font(13.0, TEXT_SECONDARY))),
+        );
+    }
+
+    struct Group {
+        title: String,
+        subtitle: String,
+        cover: Option<String>,
+        plays: usize,
+        songs: Vec<SongItem>,
+    }
+
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, Group> = std::collections::HashMap::new();
+    for &idx in visible_indices {
+        let song = &all_songs[idx];
+        let plays = snap.and_then(|s| s.song_stats.get(&song.id)).map_or(0, |st| st.plays);
+        if by_artist {
+            let mut seen_song_artists = HashSet::new();
+            let names: Vec<String> = if song.artists.is_empty() {
+                vec!["Unknown artist".to_string()]
+            } else {
+                song.artists
+                    .iter()
+                    .map(|a| a.name.trim().to_string())
+                    .filter(|n| !n.is_empty() && seen_song_artists.insert(n.to_lowercase()))
+                    .collect()
+            };
+            for name in names {
+                let key = name.to_lowercase();
+                let entry = map.entry(key.clone()).or_insert_with(|| {
+                    order.push(key);
+                    Group {
+                        title: name,
+                        subtitle: String::new(),
+                        cover: (!song.thumbnail.is_empty()).then(|| song.thumbnail.clone()),
+                        plays: 0,
+                        songs: Vec::new(),
+                    }
+                });
+                entry.plays += plays;
+                if entry.cover.is_none() && !song.thumbnail.is_empty() {
+                    entry.cover = Some(song.thumbnail.clone());
+                }
+                entry.songs.push(song.clone());
+            }
+        } else {
+            let (key, title) = match song.album.as_ref() {
+                Some(alb) if !alb.name.trim().is_empty() => {
+                    let k = if !alb.id.trim().is_empty() {
+                        format!("id:{}", alb.id.trim())
+                    } else {
+                        format!("n:{}", alb.name.trim().to_lowercase())
+                    };
+                    (k, alb.name.trim().to_string())
+                }
+                _ => ("_singles_".to_string(), "Singles / Unknown album".to_string()),
+            };
+            let entry = map.entry(key.clone()).or_insert_with(|| {
+                order.push(key);
+                Group {
+                    title,
+                    subtitle: clean_artist_names(song),
+                    cover: (!song.thumbnail.is_empty()).then(|| song.thumbnail.clone()),
+                    plays: 0,
+                    songs: Vec::new(),
+                }
+            });
+            entry.plays += plays;
+            if entry.cover.is_none() && !song.thumbnail.is_empty() {
+                entry.cover = Some(song.thumbnail.clone());
+            }
+            entry.songs.push(song.clone());
+        }
+    }
+
+    let mut groups: Vec<Group> = order.into_iter().filter_map(|k| map.remove(&k)).collect();
+    groups.sort_by(|a, b| b.songs.len().cmp(&a.songs.len()).then_with(|| b.plays.cmp(&a.plays)).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+
+    let gap = 12.0;
+    let cols = if inner_w >= 1100.0 {
+        5
+    } else if inner_w >= 840.0 {
+        4
+    } else if inner_w >= 580.0 {
+        3
+    } else if inner_w >= 340.0 {
+        2
+    } else {
+        1
+    };
+    let card_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).floor().max(110.0);
+    let art_size = (card_w - 16.0).max(76.0);
+
+    let mut grid = col().w_full().gap(gap);
+    for (row_i, chunk) in groups.chunks(cols).enumerate() {
+        let mut r = row().w_full().gap(gap).align_start();
+        for (col_i, g) in chunk.iter().enumerate() {
+            let idx = row_i * cols + col_i;
+            let cid = id_at(if by_artist { "pl-grp-artist" } else { "pl-grp-album" }, idx);
+            let lit = hover(ui, cid);
+            let press = bounce(ui, cid, 1.0, 0.97);
+            if ui.clicked(cid) && !g.songs.is_empty() {
+                *action = Action::Play(g.songs.clone(), 0);
+            }
+            let art_radius = if by_artist { art_size * 0.5 } else { 10.0 };
+            let art = match g.cover.as_deref().and_then(|u| covers.get(u, art_size, art_size)) {
+                Some(img) => image(img).size(art_size, art_size).radius(art_radius).no_shrink(),
+                None => row()
+                    .size(art_size, art_size)
+                    .radius(art_radius)
+                    .no_shrink()
+                    .center()
+                    .bg(Color::WHITE.with_alpha(0.06))
+                    .child(icon(if by_artist { "artist" } else { "album" }, 26.0, TEXT_TERTIARY)),
+            };
+            let count_lbl = if g.songs.len() == 1 { "1 track".to_string() } else { format!("{} tracks", g.songs.len()) };
+            let meta_line = if by_artist {
+                if g.plays > 0 { format!("{count_lbl} · {} plays", g.plays) } else { count_lbl }
+            } else if g.subtitle.is_empty() {
+                count_lbl
+            } else {
+                format!("{} · {count_lbl}", g.subtitle)
+            };
+            r = r.child(
+                col()
+                    .id(cid)
+                    .w(card_w)
+                    .no_shrink()
+                    .pad(8.0, 8.0, 10.0, 8.0)
+                    .gap(7.0)
+                    .radius(14.0)
+                    .bg(Color::WHITE.with_alpha(0.03 + 0.055 * lit))
+                    .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.32 * lit) } else { BORDER_SUBTLE })
+                    .scale(press)
+                    .align_center()
+                    .child(
+                        div()
+                            .size(art_size, art_size)
+                            .no_shrink()
+                            .radius(art_radius)
+                            .clip()
+                            .child(art)
+                            .child_if(lit > 0.08, || {
+                                row()
+                                    .absolute(None, Some(8.0), Some(8.0), None)
+                                    .size(30.0, 30.0)
+                                    .radius(15.0)
+                                    .center()
+                                    .bg(ACCENT.with_alpha(lit.clamp(0.0, 1.0)))
+                                    .child(icon("play", 12.0, ACCENT_INK))
+                            }),
+                    )
+                    .child(
+                        col()
+                            .w_full()
+                            .gap(2.0)
+                            .align_center()
+                            .child(text(g.title.clone(), bold(12.5, TEXT).lines(1)).align_center())
+                            .child(text(meta_line, font(10.5, TEXT_SECONDARY).lines(1)).align_center()),
+                    ),
+            );
+        }
+        grid = grid.child(r);
+    }
+    scroll.child(grid)
+}
+
 fn build_masonry_scroll<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
@@ -2406,10 +2865,12 @@ fn build_masonry_scroll<'a>(
         4
     } else if inner_w >= 580.0 {
         3
-    } else {
+    } else if inner_w >= 320.0 {
         2
+    } else {
+        1
     };
-    let col_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).floor().max(120.0);
+    let col_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).floor().max(64.0);
 
     // horizontal gallery mode: exact 3 rows derived from actual laid-out viewport height (no cap, no gap, no overflow)
     let rows_count = 3;
@@ -2654,7 +3115,7 @@ fn build_masonry_scroll<'a>(
                                                 .align_center()
                                                 .justify_between()
                                                 .gap(6.0)
-                                                .child(text(song.artist_names(), font(10.5, Color::WHITE.with_alpha(0.82)).lines(1)).grow(1.0).min_w(0.0))
+                                                .child(text(clean_artist_names(song), font(10.5, Color::WHITE.with_alpha(0.82)).lines(1)).grow(1.0).min_w(0.0))
                                                 .child_if(!listen_label.is_empty(), || text(listen_label.clone(), bold(10.5, ACCENT).lines(1)).no_shrink()),
                                         )
                                 })
@@ -2682,9 +3143,9 @@ fn build_masonry_scroll<'a>(
                         // Masonry: clean captioned pin with title + artist · time + quiet menu
                         let time_str = song.duration.map(clock).unwrap_or_default();
                         let sub_line = if time_str.is_empty() {
-                            song.artist_names()
+                            clean_artist_names(song)
                         } else {
-                            format!("{} · {time_str}", song.artist_names())
+                            format!("{} · {time_str}", clean_artist_names(song))
                         };
                         col()
                             .w(item_w)
@@ -2941,8 +3402,8 @@ fn build_tracks_scroll<'a>(
 
                 let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty());
                 let subtitle = match album_name {
-                    Some(alb) => format!("{} · {alb}", song.artist_names()),
-                    None => song.artist_names(),
+                    Some(alb) => format!("{} · {alb}", clean_artist_names(song)),
+                    None => clean_artist_names(song),
                 };
 
                 let row_bg = if selecting && is_checked {

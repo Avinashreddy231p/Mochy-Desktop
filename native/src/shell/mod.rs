@@ -1326,6 +1326,34 @@ impl Shell {
     }
 
     // an artist's page over whatever tab is showing, and an album page open on top of it goes away first
+    pub(crate) fn open_local_album(&mut self, album_name: &str) -> bool {
+        let needle = album_name.trim();
+        if needle.is_empty() {
+            return false;
+        }
+        let found = self
+            .local
+            .tracks
+            .iter()
+            .find(|t| {
+                let lbl = if t.album.trim().is_empty() { "Unknown album" } else { t.album.trim() };
+                lbl.eq_ignore_ascii_case(needle)
+            })
+            .map(|t| if t.album.trim().is_empty() { "Unknown album".to_string() } else { t.album.trim().to_string() });
+        let Some(exact_album) = found else {
+            return false;
+        };
+        self.close_route();
+        self.close_artist();
+        self.full_open = false;
+        self.tab = Tab::Local;
+        self.local.filter = 1; // "Albums"
+        self.local.selected_artist = None;
+        self.local.selected_album = Some(exact_album);
+        self.local.menu_open = false;
+        true
+    }
+
     pub(crate) fn open_artist(&mut self, id: String, name: String, from: Option<Rect>) {
         let name_trimmed = name.trim();
         let target_id = if id.trim().is_empty() {
@@ -1698,9 +1726,12 @@ impl Shell {
         true
     }
 
-    fn handle_downloads_action(&mut self, action: crate::pages::downloads::Action) {
+    fn handle_downloads_action(&mut self, action: crate::pages::downloads::Action, pointer: Option<(f32, f32)>) {
         use crate::pages::downloads::Action;
         match action {
+            Action::Menu(song) => {
+                sheet::open_item(self, mochy_core::youtube::models::YTItem::Song(song), id("pointer-menu"), pointer);
+            }
             Action::Play(songs, index) => {
                 if self.steer.is_some() {
                     self.backend.link_remote_stop();
@@ -2238,7 +2269,7 @@ impl Shell {
                     }
                 }
                 if let Some(act) = dl_action {
-                    self.handle_downloads_action(act);
+                    self.handle_downloads_action(act, ui.input.pointer);
                 }
                 self.follow(picks, ui, clicked_rect);
             }
@@ -2272,6 +2303,10 @@ impl Shell {
                     }
                     LocalAction::RemoveFolder(folder) => self.backend.remove_local_folder(folder),
                     LocalAction::RemoveFile(file) => self.backend.remove_local_file(file),
+                    LocalAction::OpenOnlineAlbum { album, artist, song, cover } => {
+                        let aid = format!("lookup:{}|{}|{}", album.trim(), artist.trim(), song.trim());
+                        self.open(Opened { id: CollectionId::Album(aid), title: album, cover }, clicked_rect);
+                    }
                 }
                 self.follow(picks, ui, clicked_rect);
             }
@@ -2283,7 +2318,7 @@ impl Shell {
                 let (view, action) = crate::pages::downloads::view(&mut self.downloads_ui, ui, &mut covers, &entries, &playlists, song_stats, content_x, m.gutter, (m.width, m.height));
                 ui.render(scene, text, view, main);
                 if let Some(act) = action {
-                    self.handle_downloads_action(act);
+                    self.handle_downloads_action(act, ui.input.pointer);
                 }
             }
             Tab::Stats => {
@@ -2558,6 +2593,9 @@ impl Shell {
                 }
                 PlaylistAction::NewPlaylistWithSongs(songs) => {
                     playlist_form::open_new(self, songs);
+                }
+                PlaylistAction::OpenPlaylist(opened) => {
+                    self.open(opened, ui.clicked_rect());
                 }
             }
             return;

@@ -36,6 +36,7 @@ pub enum LocalAction {
     Rescan,
     RemoveFolder(String),
     RemoveFile(String),
+    OpenOnlineAlbum { album: String, artist: String, song: String, cover: Option<String> },
 }
 
 #[derive(Default)]
@@ -723,8 +724,23 @@ fn album_detail<'a>(
         let songs: Vec<SongItem> = available_songs(tracks, &members);
         *action = LocalAction::Shuffle(songs);
     }
-
+    let artist = members.first().map(|&i| artist_label(&tracks[i])).unwrap_or("Unknown Artist");
     let art_id = members.iter().find(|&&idx| tracks[idx].has_art).map(|&idx| format!("local-art:{}", tracks[idx].id));
+    if ui.clicked(id("local-detail-online")) && !album_name.eq_ignore_ascii_case("Unknown album") {
+        let seps = mochy_core::local::artist_separators();
+        let lead = mochy_core::local::split_artist_names(artist, &seps)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let song_title = members.first().map(|&i| tracks[i].title.clone()).unwrap_or_default();
+        *action = LocalAction::OpenOnlineAlbum {
+            album: album_name.to_string(),
+            artist: lead,
+            song: song_title,
+            cover: art_id.clone(),
+        };
+    }
+
     let cover = match art_id.as_deref().and_then(|u| covers.get(u, 112.0, 112.0)) {
         Some(img) => image(img).size(112.0, 112.0).radius(12.0).no_shrink(),
         None => row()
@@ -736,7 +752,23 @@ fn album_detail<'a>(
             .stroke(1.0, BORDER_SUBTLE)
             .child(icon("album", 32.0, TEXT_TERTIARY)),
     };
-    let artist = members.first().map(|&i| artist_label(&tracks[i])).unwrap_or("Unknown Artist");
+
+    let online_id = id("local-detail-online");
+    let online_lit = hover(ui, online_id);
+    let actions = detail_actions(ui).child_if(!album_name.eq_ignore_ascii_case("Unknown album"), || {
+        row()
+            .id(online_id)
+            .gap(7.0)
+            .px(15.0)
+            .h(34.0)
+            .radius(17.0)
+            .align_center()
+            .bg(SURFACE.lerp(SURFACE_HOVER, online_lit))
+            .stroke(1.0, BORDER_SUBTLE)
+            .scale(bounce(ui, online_id, 1.0, 0.95))
+            .child(icon("album", 13.0, TEXT))
+            .child(text("Open online", bold(13.0, TEXT)))
+    });
 
     col()
         .w_full()
@@ -755,7 +787,7 @@ fn album_detail<'a>(
                         .gap(6.0)
                         .child(text(album_name.to_string(), bold(24.0, TEXT).lines(2)))
                         .child(text(format!("{artist} · {}", song_count(members.len())), font(13.0, TEXT_SECONDARY)))
-                        .child(detail_actions(ui).margin(4.0, 0.0, 0.0, 0.0)),
+                        .child(actions.margin(4.0, 0.0, 0.0, 0.0)),
                 ),
         )
         .child(track_list(ui, covers, tracks, &members, playing_id, usable, "local-album-song", "local-album-more", action))

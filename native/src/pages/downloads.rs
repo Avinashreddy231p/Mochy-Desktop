@@ -38,6 +38,7 @@ pub(crate) enum Action {
     DeletePlaylist(String),
     OpenFolder(Option<String>),
     OpenSettings,
+    Menu(SongItem),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -407,7 +408,9 @@ pub(crate) fn content<'a>(
 
         let is_ready = matches!(download.status, Status::Ready { .. });
         let row_glow = hover(ui, row_id);
-        if is_ready && ui.clicked(row_id) && action.is_none() {
+        if ui.context_clicked(row_id) {
+            action = Some(Action::Menu(song.clone()));
+        } else if is_ready && ui.clicked(row_id) && action.is_none() {
             if let Some(pos) = playable_queue.iter().position(|item| item.id == song.id) {
                 action = Some(Action::Play(playable_queue.clone(), pos));
             }
@@ -588,7 +591,9 @@ fn playlist_view<'a>(
             let is_failed = matches!(entry.map(|e| &e.status), Some(Status::Failed(_)));
             let show_retry = !is_ready && !is_downloading && supported(song);
             let show_remove = is_downloading || is_failed;
-            if is_ready && ui.clicked(row_key) {
+            if ui.context_clicked(row_key) {
+                action = Some(Action::Menu(song.clone()));
+            } else if is_ready && ui.clicked(row_key) {
                 if let Some(pos) = ready_songs.iter().position(|s| s.id == song.id) {
                     action = Some(Action::Play(ready_songs.clone(), pos));
                 }
