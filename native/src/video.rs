@@ -1375,9 +1375,14 @@ fn run_yt_video(
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let Some(http) = yt_http_client() else { return };
 
-    let Some(init_bytes) = rt.block_on(fetch_yt_range(http, &stream, init_r.0, init_r.1)) else { return };
+    let (init_bytes, idx_bytes) = rt.block_on(async {
+        tokio::join!(
+            fetch_yt_range(http, &stream, init_r.0, init_r.1),
+            fetch_yt_range(http, &stream, idx_r.0, idx_r.1),
+        )
+    });
+    let (Some(init_bytes), Some(idx_bytes)) = (init_bytes, idx_bytes) else { return };
     let Some(init) = parse_moov_init(&init_bytes) else { return };
-    let Some(idx_bytes) = rt.block_on(fetch_yt_range(http, &stream, idx_r.0, idx_r.1)) else { return };
     let Some(segments) = parse_sidx(&idx_bytes, idx_r.1) else { return };
     let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else { return };
     let length_size = avcc_cfg.length_size;
@@ -1399,6 +1404,7 @@ fn run_yt_video(
     let mut scaler = YuvScaler::default();
     let mut buf = vec![0u8; frame_bytes];
     let mut last_seg: Option<usize> = None;
+    let mut prefetched: Option<(usize, tokio::task::JoinHandle<Option<Vec<u8>>>)> = None;
     let mut last_edge_sample: Option<Instant> = None;
     let mut hidden_since: Option<Instant> = None;
 
@@ -1436,10 +1442,27 @@ fn run_yt_video(
             decoder = Some(make_decoder());
             pending.clear();
         }
-        let Some(frag_bytes) = rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end)) else {
+        let frag_opt = match prefetched.take() {
+            Some((pidx, handle)) if pidx == seg_idx => rt.block_on(handle).ok().flatten(),
+            Some((_, handle)) => {
+                handle.abort();
+                rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end))
+            }
+            None => rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end)),
+        };
+        let Some(frag_bytes) = frag_opt else {
             std::thread::sleep(Duration::from_millis(300));
             continue;
         };
+        // Prefetch the next segment in the background while decoding this one so playback never stalls on HTTP
+        if let Some(&next_seg) = segments.get(seg_idx + 1) {
+            let http_c = http.clone();
+            let stream_c = stream.clone();
+            let handle = rt.spawn(async move {
+                fetch_yt_range(&http_c, &stream_c, next_seg.byte_start, next_seg.byte_end).await
+            });
+            prefetched = Some((seg_idx + 1, handle));
+        }
         last_seg = Some(seg_idx);
         let samples = parse_fragment_samples(&frag_bytes, &init);
         if samples.is_empty() {
@@ -1494,12 +1517,12 @@ fn run_yt_video(
             }
             while let Some(frame) = pending.pop_front() {
                 let live_secs = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-                if (live_secs - pts).abs() > 2.5 {
+                if live_secs + 0.5 < pts || live_secs - pts > 6.0 {
                     seeked_away = true;
                     break;
                 }
-                // skip color conversion while fast forwarding through a segment after a seek
-                if pts + 0.12 >= live_secs {
+                // skip color conversion while catching up smoothly after a seek or heavy 1080p frame
+                if pts + 0.16 >= live_secs {
                     if buf.len() != frame_bytes {
                         buf.resize(frame_bytes, 0);
                     }
@@ -1517,7 +1540,7 @@ fn run_yt_video(
                 }
                 while !stop.load(Ordering::Relaxed) && visible.load(Ordering::Relaxed) {
                     let cur = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
-                    if (cur - pts).abs() > 2.5 {
+                    if cur + 0.5 < pts || cur - pts > 6.0 {
                         seeked_away = true;
                         break;
                     }
