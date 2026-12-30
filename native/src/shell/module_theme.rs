@@ -84,6 +84,10 @@ impl Theme {
         self.module.as_ref().map(|m| m.id.as_str())
     }
 
+    pub(super) fn is_youtube_video(&self) -> bool {
+        self.module_id().is_some_and(|id| id.ends_with("youtube-video"))
+    }
+
     pub fn active(&self) -> bool {
         self.module.is_some()
     }

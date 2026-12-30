@@ -1241,6 +1241,7 @@ pub struct YoutubeVideoPlayer {
     hibernate_now: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     clock_ms: Arc<AtomicU64>,
+    progress_pct: Arc<AtomicU64>,
     latest: Arc<Mutex<FrameSlot>>,
     latest_edges: Arc<Mutex<Option<VideoEdgeColors>>>,
     texture: Option<ImageId>,
@@ -1266,19 +1267,21 @@ impl YoutubeVideoPlayer {
         let hibernate_now = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let clock_ms = Arc::new(AtomicU64::new(0));
+        let progress_pct = Arc::new(AtomicU64::new(15));
         let latest = Arc::new(Mutex::new(FrameSlot::default()));
         let latest_edges: Arc<Mutex<Option<VideoEdgeColors>>> = Arc::new(Mutex::new(None));
-        let (stop_bg, vis_bg, hib_bg, paused_bg, clk_bg, frames, edges) = (
+        let (stop_bg, vis_bg, hib_bg, paused_bg, clk_bg, pct_bg, frames, edges) = (
             stop.clone(),
             visible.clone(),
             hibernate_now.clone(),
             paused.clone(),
             clock_ms.clone(),
+            progress_pct.clone(),
             latest.clone(),
             latest_edges.clone(),
         );
         let _ = std::thread::Builder::new().name("mochy-yt-video".into()).spawn(move || {
-            run_yt_video(stream, width, height, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
+            run_yt_video(stream, width, height, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &pct_bg, &frames, &edges, &wake);
         });
         Self {
             song_id,
@@ -1289,6 +1292,7 @@ impl YoutubeVideoPlayer {
             hibernate_now,
             paused,
             clock_ms,
+            progress_pct,
             latest,
             latest_edges,
             texture: None,
@@ -1297,6 +1301,10 @@ impl YoutubeVideoPlayer {
 
     pub fn song_id(&self) -> &str {
         &self.song_id
+    }
+
+    pub fn progress_pct(&self) -> u64 {
+        self.progress_pct.load(Ordering::Relaxed)
     }
 
     pub fn set_visible(&self, on: bool) {
@@ -1379,14 +1387,17 @@ fn run_yt_video(
     hibernate_now: &AtomicBool,
     paused: &AtomicBool,
     clock_ms: &AtomicU64,
+    progress_pct: &AtomicU64,
     frames: &Mutex<FrameSlot>,
     edges: &Mutex<Option<VideoEdgeColors>>,
     wake: &Wake,
 ) {
     let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else { return };
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build() else { return };
     let Some(http) = yt_http_client() else { return };
 
+    progress_pct.store(20, Ordering::Relaxed);
+    wake();
     let (init_bytes, idx_bytes) = rt.block_on(async {
         tokio::join!(
             fetch_yt_range(http, &stream, init_r.0, init_r.1),
@@ -1396,6 +1407,8 @@ fn run_yt_video(
     let (Some(init_bytes), Some(idx_bytes)) = (init_bytes, idx_bytes) else { return };
     let Some(init) = parse_moov_init(&init_bytes) else { return };
     let Some(segments) = parse_sidx(&idx_bytes, idx_r.1) else { return };
+    progress_pct.store(45, Ordering::Relaxed);
+    wake();
     let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else { return };
     let length_size = avcc_cfg.length_size;
 
@@ -1466,6 +1479,10 @@ fn run_yt_video(
             std::thread::sleep(Duration::from_millis(300));
             continue;
         };
+        if progress_pct.load(Ordering::Relaxed) < 75 {
+            progress_pct.store(75, Ordering::Relaxed);
+            wake();
+        }
         // Prefetch the next segment in the background while decoding this one so playback never stalls on HTTP
         if let Some(&next_seg) = segments.get(seg_idx + 1) {
             let http_c = http.clone();
@@ -1547,6 +1564,9 @@ fn run_yt_video(
                     }
                     if let Ok(mut slot) = frames.lock() {
                         slot.publish(&mut buf);
+                    }
+                    if progress_pct.load(Ordering::Relaxed) < 100 {
+                        progress_pct.store(100, Ordering::Relaxed);
                     }
                     wake();
                 }

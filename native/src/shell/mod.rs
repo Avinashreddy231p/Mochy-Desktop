@@ -26,6 +26,7 @@ mod playback;
 mod profiles;
 mod player;
 mod player_square;
+mod player_yt;
 mod queue;
 mod remote;
 pub(crate) mod hangul;
@@ -234,6 +235,12 @@ pub struct Shell {
     // live youtube music video synced to the audio playhead and its eased edge colors for the player backdrop
     yt_video: Option<crate::video::YoutubeVideoPlayer>,
     pub(crate) yt_video_image: Option<crate::gfx::ImageId>,
+    pub(crate) yt_picker_open: bool,
+    pub(crate) yt_quality_open: bool,
+    pub(crate) yt_res_label: Option<(u32, u32)>,
+    pub(crate) yt_choices: Vec<SongItem>,
+    pub(crate) yt_choices_loading: bool,
+    pub(crate) yt_pre_mute_vol: f32,
     yt_ambient: player::VideoAmbient,
     col_canvas: Option<crate::canvas::CanvasPlayer>,
     col_canvas_image: Option<crate::gfx::ImageId>,
@@ -428,6 +435,12 @@ impl Shell {
             canvas_bg: None,
             yt_video: None,
             yt_video_image: None,
+            yt_picker_open: false,
+            yt_quality_open: false,
+            yt_res_label: None,
+            yt_choices: Vec::new(),
+            yt_choices_loading: false,
+            yt_pre_mute_vol: 0.7,
             yt_ambient: player::VideoAmbient::default(),
             col_canvas: None,
             col_canvas_image: None,
@@ -632,16 +645,26 @@ impl Shell {
                     }
                 }
                 Reply::VideoStream { song_id, stream } => {
-                    if self.current.as_ref().is_some_and(|s| s.id == song_id) && settings_prefs::yt_video_enabled(&self.settings) {
+                    let wants = settings_prefs::yt_video_enabled(&self.settings) || self.theme.is_youtube_video();
+                    if self.current.as_ref().is_some_and(|s| s.id == song_id) && wants {
                         if let Some(old) = self.yt_video.take() {
                             old.dispose(renderer);
                             self.yt_video_image = None;
                         }
                         self.yt_ambient.reset();
                         if let Some(info) = stream {
-                            let hq = settings_prefs::canvas_high_quality(&self.settings);
+                            self.yt_res_label = (info.width > 0 && info.height > 0).then_some((info.width, info.height));
+                            let hq = info.height >= 720 || settings_prefs::canvas_high_quality(&self.settings);
                             self.yt_video = Some(crate::video::YoutubeVideoPlayer::start(song_id, info, hq, self.wake.clone()));
+                        } else {
+                            self.yt_res_label = None;
                         }
+                    }
+                }
+                Reply::VideoChoices { song_id, videos } => {
+                    if self.current.as_ref().is_some_and(|s| s.id == song_id) {
+                        self.yt_choices = videos;
+                        self.yt_choices_loading = false;
                     }
                 }
                 other => self.take_reply(other),
@@ -923,6 +946,12 @@ impl Shell {
                 self.album_ui.accept_avatars(found);
             }
             Reply::SongAbout { song_id, about } => self.song_about.accept(&song_id, about),
+            Reply::VideoChoices { song_id, videos } => {
+                if self.current.as_ref().is_some_and(|s| s.id == song_id) {
+                    self.yt_choices = videos;
+                    self.yt_choices_loading = false;
+                }
+            }
             gpu @ (Reply::Canvas { .. } | Reply::CollectionCanvas { .. } | Reply::ArtistClip { .. } | Reply::VideoStream { .. }) => {
                 // keep only the newest pending gpu reply of each kind while hidden
                 self.deferred.retain(|prev| std::mem::discriminant(prev) != std::mem::discriminant(&gpu));
@@ -1744,10 +1773,76 @@ impl Shell {
     }
 
     // keyboard shortcuts, true when one was used
+    // Requests a song's video honoring any saved per-song link and chosen quality cap.
+    pub(crate) fn request_yt_video(&self, song: SongItem, max_height: u32) {
+        let saved = self.settings.prefs.pointer(&format!("/nowPlaying/videoLinks/{}", song.id))
+            .and_then(|v| v.as_str());
+        match saved {
+            Some("none") => {}
+            Some(vid) if !vid.is_empty() => self.backend.video_stream_for_id(song.id, vid.to_string(), max_height),
+            _ => self.backend.video_stream_capped(song, max_height),
+        }
+    }
+
     pub fn shortcut(&mut self, key: &str, cmd: bool, alt: bool) -> bool {
         // nothing behind the who's listening screen answers the keyboard until someone's picked
         if self.profiles.gate {
             return false;
+        }
+        // YouTube-style keyboard shortcuts when the full player is open with the `youtube-video` Look module active
+        if self.full_open && self.theme.is_youtube_video() && !cmd && !alt {
+            match key {
+                "k" => { self.toggle_play(); return true; }
+                "j" => { self.seek((self.position() - 10.0).max(0.0)); return true; }
+                "l" => { self.seek((self.position() + 10.0).min(self.duration().max(0.0))); return true; }
+                "left" => { self.seek((self.position() - 5.0).max(0.0)); return true; }
+                "right" => { self.seek((self.position() + 5.0).min(self.duration().max(0.0))); return true; }
+                "up" => {
+                    let v = (self.player.volume() + 0.05).clamp(0.0, 1.0);
+                    self.player.set_volume(v);
+                    self.save_volume();
+                    return true;
+                }
+                "down" => {
+                    let v = (self.player.volume() - 0.05).clamp(0.0, 1.0);
+                    self.player.set_volume(v);
+                    self.save_volume();
+                    return true;
+                }
+                "m" => {
+                    let cur = self.player.volume();
+                    let next = if cur > 0.001 {
+                        self.yt_pre_mute_vol = cur;
+                        0.0
+                    } else {
+                        self.yt_pre_mute_vol.clamp(0.05, 1.0)
+                    };
+                    self.player.set_volume(next);
+                    self.save_volume();
+                    return true;
+                }
+                "f" => {
+                    self.window_request = Some(WindowRequest::ToggleFullscreen);
+                    return true;
+                }
+                "home" => { self.seek(0.0); return true; }
+                "end" => {
+                    let dur = self.duration();
+                    if dur > 0.0 { self.seek((dur - 0.5).max(0.0)); }
+                    return true;
+                }
+                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                    let pct = (d.as_bytes()[0] - b'0') as f64 / 10.0;
+                    self.seek(self.duration().max(0.0) * pct);
+                    return true;
+                }
+                "escape" if self.yt_picker_open || self.yt_quality_open => {
+                    self.yt_picker_open = false;
+                    self.yt_quality_open = false;
+                    return true;
+                }
+                _ => {}
+            }
         }
         match (key, cmd, alt) {
             (",", true, false) => {

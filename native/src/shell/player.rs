@@ -2,6 +2,7 @@
 
 use super::cover_fade;
 use super::player_square::{self, Card};
+use super::player_yt;
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled, square_player};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
@@ -216,6 +217,12 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     let full = Rect::new(0.0, 0.0, w, h);
     let url = shell.current.as_ref().map(|song| shell.backend.downloads.song_cover(song)).unwrap_or_default();
     let anim = animations_enabled(&shell.settings);
+
+    // When the shareable `youtube-video` Look module is active, render the exact YouTube desktop UI
+    if shell.theme.is_youtube_video() {
+        player_yt::draw(shell, ui, scene, text_system, w, h, time);
+        return;
+    }
 
     // auto-hide transport buttons until hovered over the bottom-left player area (or paused/menu open), gliding the title & seek bar down cleanly when hidden
     let cw = w * COVER_FRAC;

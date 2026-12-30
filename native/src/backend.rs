@@ -172,6 +172,7 @@ pub enum Reply {
     ArtistClip { id: String, clip: Option<PathBuf> },
     SongAbout { song_id: String, about: mochy_core::song_about::SongAbout },
     VideoStream { song_id: String, stream: Option<mochy_core::youtube::models::VideoStreamInfo> },
+    VideoChoices { song_id: String, videos: Vec<SongItem> },
     LocalTracks { tracks: Vec<mochy_core::local::LocalTrack>, scanning: bool },
     ResetReady,
 }
@@ -426,6 +427,9 @@ enum Request {
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
     VideoStream { song: SongItem, high_quality: bool },
+    VideoStreamCapped { song: SongItem, max_height: u32 },
+    VideoStreamForId { song_id: String, video_id: String, max_height: u32 },
+    SearchVideos { song_id: String, query: String },
     DownloadUpdate(Release),
     McpRestart,
 }
@@ -1952,6 +1956,24 @@ impl Backend {
                                     };
                                     Some(Reply::VideoStream { song_id, stream })
                                 }
+                                Request::VideoStreamCapped { song, max_height } => {
+                                    let song_id = song.id.clone();
+                                    let stream = match innertube.find_music_video_id(&song).await {
+                                        Some(vid) => mochy_core::youtube::flow_ladder::resolve_video_stream(&innertube, &vid, max_height).await.ok(),
+                                        None => None,
+                                    };
+                                    Some(Reply::VideoStream { song_id, stream })
+                                }
+                                Request::VideoStreamForId { song_id, video_id, max_height } => {
+                                    let stream = mochy_core::youtube::flow_ladder::resolve_video_stream(&innertube, &video_id, max_height).await.ok();
+                                    Some(Reply::VideoStream { song_id, stream })
+                                }
+                                Request::SearchVideos { song_id, query } => {
+                                    let videos = innertube.search(&query, "videos").await
+                                        .map(|res| res.items.into_iter().filter_map(|it| it.song().cloned()).take(12).collect())
+                                        .unwrap_or_default();
+                                    Some(Reply::VideoChoices { song_id, videos })
+                                }
                                 Request::Modules => Some(Reply::Modules(mods.read().await.clone())),
                                 Request::ModuleCatalog => Some(Reply::ModuleCatalog(modules::catalog(&innertube.http).await)),
                                 Request::ModuleAdd(link) => match modules::fetch(&innertube.http, &library.data_dir(), &link).await {
@@ -2626,6 +2648,18 @@ impl Backend {
 
     pub fn video_stream(&self, song: SongItem, high_quality: bool) {
         let _ = self.requests.send(Request::VideoStream { song, high_quality });
+    }
+
+    pub fn video_stream_capped(&self, song: SongItem, max_height: u32) {
+        let _ = self.requests.send(Request::VideoStreamCapped { song, max_height });
+    }
+
+    pub fn video_stream_for_id(&self, song_id: String, video_id: String, max_height: u32) {
+        let _ = self.requests.send(Request::VideoStreamForId { song_id, video_id, max_height });
+    }
+
+    pub fn search_videos(&self, song_id: String, query: String) {
+        let _ = self.requests.send(Request::SearchVideos { song_id, query });
     }
 
     pub fn profile(&self, edit: ProfileEdit) {

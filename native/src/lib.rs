@@ -710,6 +710,10 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Space) => " ".to_string(),
                     Key::Named(NamedKey::ArrowRight) => "right".to_string(),
                     Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
+                    Key::Named(NamedKey::ArrowUp) => "up".to_string(),
+                    Key::Named(NamedKey::ArrowDown) => "down".to_string(),
+                    Key::Named(NamedKey::Home) => "home".to_string(),
+                    Key::Named(NamedKey::End) => "end".to_string(),
                     Key::Named(NamedKey::Escape) => "escape".to_string(),
                     _ => return,
                 };

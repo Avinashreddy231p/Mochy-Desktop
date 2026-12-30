@@ -401,9 +401,10 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
     } else {
         scroll_id
     };
-    // the window's round corners would cut the ends of the scrollbar off
+    // the window's round corners would cut the ends of the scrollbar off, and the pane keeps the same rounded clip so full-bleed headers don't leak past them
     let clear = if shell.phone { 0.0 } else { 40.0 };
-    col().scroll_y(scroll_id).scrollbar_clear(clear, clear).grow(1.0).min_w(0.0).h_full().pad(pad.0, pad.1, pad.2, pad.3).child_opt(head).child(body)
+    let radius = if shell.phone { 0.0 } else { 44.0 };
+    col().scroll_y(scroll_id).scrollbar_clear(clear, clear).radius(radius).grow(1.0).min_w(0.0).h_full().pad(pad.0, pad.1, pad.2, pad.3).child_opt(head).child(body)
 }
 
 // shared helpers for section titles, card groups and rows

@@ -33,6 +33,7 @@ back, app:open back {
     left: 24px;
     width: 34px;
     height: 34px;
+    border-radius: 50%;
     background: var(--surface);
     backdrop-filter: none;
     border: 1px solid var(--border);
@@ -143,6 +144,7 @@ hero-button {
     padding: 0px 16px;
     gap: 7px;
     margin: 14px 0px 0px 0px;
+    border-radius: 50%;
     background: var(--accent);
     color: var(--accent-ink);
     font-size: 13px;
@@ -150,7 +152,7 @@ hero-button {
 }
 hero-button:hover { background: var(--accent); transform: scale(1.02) }
 hero-dots { bottom: 24px; gap: 5px }
-hero-dot { width: 6px; height: 6px }
+hero-dot { width: 6px; height: 6px; border-radius: 50% }
 hero-dot:selected { width: 18px }
 
 shelf { padding: 12px 0px 14px 0px; gap: 14px }
@@ -164,7 +166,7 @@ card-cover:hover { transform: none }
 [covers=round] card-cover { border-radius: 50% }
 card-title { margin: 8px 0px 0px 0px; font-size: 13px }
 card-text { font-size: 11.5px }
-card-play { right: 8px; bottom: 8px; width: 32px; height: 32px; background: var(--accent); color: var(--accent-ink); icon-size: 11px }
+card-play { right: 8px; bottom: 8px; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); icon-size: 11px }
 wide-card { width: 280px; height: 200px; border-radius: 14px; border: 1px solid var(--border) }
 tall-card { width: 184px; height: 230px; border-radius: 14px; border: 1px solid var(--border) }
 wide-card:hover, tall-card:hover { transform: none }
@@ -201,11 +203,11 @@ page-text { font-size: 13px }
 
 /* the filters share one capsule */
 chips { gap: 4px; padding: 4px; border-radius: 50%; background: #151518; border: 1px solid var(--border) }
-chip { height: 30px; padding: 0px 14px; background: transparent; color: var(--text-secondary); font-size: 13px }
+chip { height: 30px; padding: 0px 14px; border-radius: 50%; background: transparent; color: var(--text-secondary); font-size: 13px }
 chip:hover { background: var(--surface-hover); transform: none }
 chip:selected { background: var(--pill-active); color: white }
 
-button { height: 34px; padding: 0px 14px; gap: 7px; background: var(--surface); border: 1px solid var(--border); font-size: 13px; icon-size: 14px }
+button { height: 34px; padding: 0px 14px; gap: 7px; border-radius: 50%; background: var(--surface); border: 1px solid var(--border); font-size: 13px; icon-size: 14px }
 button:hover { background: var(--surface-hover); transform: none }
 button.primary { padding: 0px 16px; background: var(--accent); color: var(--accent-ink); border: 0px solid transparent }
 button.primary:hover { background: var(--accent); transform: scale(1.02) }
