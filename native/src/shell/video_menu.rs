@@ -94,6 +94,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         if let Some(song) = shell.current.clone() {
             let query = format!("{} {} official video", song.title, song.artist_names());
             shell.sheet.close();
+            shell.full_open = false;
             shell.tab = Tab::Search;
             shell.search.query = query.clone();
             shell.search.filter = 2; // Videos tab
