@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long any single client gets before the ladder moves on.
-const PER_CLIENT_TIMEOUT: Duration = Duration::from_millis(3500);
+const PER_CLIENT_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// How long a gated/failing client stays demoted at the back of the ladder.
 const GATE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
@@ -166,6 +166,7 @@ fn ordered_ladder() -> Vec<(&'static str, &'static YouTubeClient)> {
 }
 
 /// Resolves a playable adaptive H.264 MP4 video stream using Flow-Desktop's multi-client ladder.
+/// Races up to 3 clients concurrently so resolve finishes in the speed of the fastest healthy client.
 pub async fn resolve_video_stream(
     innertube: &InnerTube,
     video_id: &str,
@@ -174,17 +175,105 @@ pub async fn resolve_video_stream(
     if let Some(hit) = cached_stream(video_id, max_height) {
         return Ok(hit);
     }
+    let ladder = ordered_ladder();
+    for chunk in ladder.chunks(3) {
+        let mut results: Vec<Result<VideoStreamInfo, String>> = Vec::new();
+        match chunk {
+            [(k0, c0), (k1, c1), (k2, c2)] => {
+                let mut f0 = Some(Box::pin(tokio::time::timeout(PER_CLIENT_TIMEOUT, innertube.video_stream_with_client(c0, video_id, max_height))));
+                let mut f1 = Some(Box::pin(tokio::time::timeout(PER_CLIENT_TIMEOUT, innertube.video_stream_with_client(c1, video_id, max_height))));
+                let mut f2 = Some(Box::pin(tokio::time::timeout(PER_CLIENT_TIMEOUT, innertube.video_stream_with_client(c2, video_id, max_height))));
+                while f0.is_some() || f1.is_some() || f2.is_some() {
+                    let (key, res) = tokio::select! {
+                        r = async { f0.as_mut().unwrap().await }, if f0.is_some() => { f0 = None; (*k0, r) }
+                        r = async { f1.as_mut().unwrap().await }, if f1.is_some() => { f1 = None; (*k1, r) }
+                        r = async { f2.as_mut().unwrap().await }, if f2.is_some() => { f2 = None; (*k2, r) }
+                    };
+                    match res {
+                        Ok(Ok(stream)) => {
+                            *last_winner().lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+                            store_stream(video_id, max_height, &stream);
+                            return Ok(stream);
+                        }
+                        Ok(Err(err)) => {
+                            if err.contains("LOGIN_REQUIRED") || err.contains("bot") || err.contains("403") {
+                                mark_gated(key);
+                            }
+                            results.push(Err(err));
+                        }
+                        Err(_) => {
+                            mark_gated(key);
+                        }
+                    }
+                }
+            }
+            [(k0, c0), (k1, c1)] => {
+                let mut f0 = Some(Box::pin(tokio::time::timeout(PER_CLIENT_TIMEOUT, innertube.video_stream_with_client(c0, video_id, max_height))));
+                let mut f1 = Some(Box::pin(tokio::time::timeout(PER_CLIENT_TIMEOUT, innertube.video_stream_with_client(c1, video_id, max_height))));
+                while f0.is_some() || f1.is_some() {
+                    let (key, res) = tokio::select! {
+                        r = async { f0.as_mut().unwrap().await }, if f0.is_some() => { f0 = None; (*k0, r) }
+                        r = async { f1.as_mut().unwrap().await }, if f1.is_some() => { f1 = None; (*k1, r) }
+                    };
+                    match res {
+                        Ok(Ok(stream)) => {
+                            *last_winner().lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+                            store_stream(video_id, max_height, &stream);
+                            return Ok(stream);
+                        }
+                        Ok(Err(err)) => {
+                            if err.contains("LOGIN_REQUIRED") || err.contains("bot") || err.contains("403") {
+                                mark_gated(key);
+                            }
+                            results.push(Err(err));
+                        }
+                        Err(_) => {
+                            mark_gated(key);
+                        }
+                    }
+                }
+            }
+            [(k0, c0)] => {
+                match tokio::time::timeout(PER_CLIENT_TIMEOUT, innertube.video_stream_with_client(c0, video_id, max_height)).await {
+                    Ok(Ok(stream)) => {
+                        *last_winner().lock().unwrap_or_else(|e| e.into_inner()) = Some(*k0);
+                        store_stream(video_id, max_height, &stream);
+                        return Ok(stream);
+                    }
+                    Ok(Err(err)) => {
+                        if err.contains("LOGIN_REQUIRED") || err.contains("bot") || err.contains("403") {
+                            mark_gated(*k0);
+                        }
+                    }
+                    Err(_) => {
+                        mark_gated(*k0);
+                    }
+                }
+            }
+            _ => {}
+        }
+        let _ = results;
+    }
+    eprintln!("[flow-ladder] all clients failed for video_id={video_id} max_height={max_height}");
+    Err("Flow Video Engine couldn't find a playable H.264 video stream across all clients.".into())
+}
+
+/// Resolves an adaptive H.264, VP9, or AV1 video stream (up to 4K 2160p) using Flow-Desktop's ladder.
+pub async fn resolve_video_stream_4k(
+    innertube: &InnerTube,
+    video_id: &str,
+    max_height: u32,
+) -> Result<(VideoStreamInfo, String), String> {
     for (key, client) in ordered_ladder() {
         let attempt = tokio::time::timeout(
             PER_CLIENT_TIMEOUT,
-            innertube.video_stream_with_client(client, video_id, max_height),
+            innertube.video_stream_4k_with_client(client, video_id, max_height),
         )
         .await;
         match attempt {
-            Ok(Ok(stream)) => {
+            Ok(Ok(found)) => {
                 *last_winner().lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
-                store_stream(video_id, max_height, &stream);
-                return Ok(stream);
+                return Ok(found);
             }
             Ok(Err(err)) => {
                 if err.contains("LOGIN_REQUIRED") || err.contains("bot") || err.contains("403") {
@@ -196,5 +285,5 @@ pub async fn resolve_video_stream(
             }
         }
     }
-    Err("Flow Video Engine couldn't find a playable H.264 video stream across all clients.".into())
+    Err("Flow Video Engine couldn't find a playable 4K/2K/HD video stream across all clients.".into())
 }

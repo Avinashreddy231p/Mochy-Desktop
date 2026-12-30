@@ -172,6 +172,7 @@ pub enum Reply {
     ArtistClip { id: String, clip: Option<PathBuf> },
     SongAbout { song_id: String, about: mochy_core::song_about::SongAbout },
     VideoStream { song_id: String, stream: Option<mochy_core::youtube::models::VideoStreamInfo> },
+    FlowVideoUrl { song_id: String, url: String, width: u32, height: u32 },
     VideoChoices { song_id: String, videos: Vec<SongItem> },
     LocalTracks { tracks: Vec<mochy_core::local::LocalTrack>, scanning: bool },
     ResetReady,
@@ -522,6 +523,7 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     let innertube = InnerTube::new();
+                    let flow_proxy = mochy_core::youtube::flow_proxy::FlowProxy::start(innertube.http.clone()).await.ok();
                     let lyrics = LyricsService::new(innertube.clone());
                     let recommender = Recommender::new(innertube.clone());
 
@@ -692,6 +694,7 @@ impl Backend {
                         let image_gate = image_gate.clone();
                         let mood_gate = mood_gate.clone();
                         let mcp_host = mcp_host.clone();
+                        let flow_proxy = flow_proxy.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
                             lyrics.clone(),
@@ -1958,8 +1961,9 @@ impl Backend {
                                 }
                                 Request::VideoStreamCapped { song, max_height } => {
                                     let song_id = song.id.clone();
-                                    let stream = match innertube.find_music_video_id(&song).await {
-                                        Some(vid) => mochy_core::youtube::flow_ladder::resolve_video_stream(&innertube, &vid, max_height).await.ok(),
+                                    let vid = innertube.find_music_video_id(&song).await;
+                                    let stream = match vid {
+                                        Some(v) => mochy_core::youtube::flow_ladder::resolve_video_stream(&innertube, &v, max_height).await.ok(),
                                         None => None,
                                     };
                                     Some(Reply::VideoStream { song_id, stream })

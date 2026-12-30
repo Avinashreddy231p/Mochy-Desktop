@@ -5,6 +5,7 @@ mod backend;
 mod canvas;
 mod downloads;
 mod firewall;
+mod flow_webview;
 mod gfx;
 mod i18n;
 #[cfg(target_os = "linux")]
@@ -318,6 +319,7 @@ struct Running {
     scene: gfx::Scene,
     ui: ui::Ui,
     shell: shell::Shell,
+    flow_web: Option<flow_webview::FlowWebVideo>,
     modifiers: ModifiersState,
     started: Instant,
     last_frame: Instant,
@@ -989,6 +991,7 @@ impl Running {
             scene: gfx::Scene::new(),
             ui: ui::Ui::new(),
             shell,
+            flow_web: None,
             modifiers: ModifiersState::empty(),
             started: Instant::now(),
             last_frame: Instant::now(),
@@ -1322,6 +1325,9 @@ impl Running {
         self.scene.begin(lw, lh, scale);
         self.ui.begin(time, dt);
         self.shell.frame(&mut self.ui, &mut self.scene, &mut self.text, time);
+        if let Some(wv) = self.flow_web.as_mut() {
+            wv.set_visible(false);
+        }
         let ui_moving = self.ui.end() || self.fling.is_some();
         if system::MOBILE {
             self.after_touch_frame(&window);

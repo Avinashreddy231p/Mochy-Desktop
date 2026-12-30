@@ -235,6 +235,8 @@ pub struct Shell {
     // live youtube music video synced to the audio playhead and its eased edge colors for the player backdrop
     yt_video: Option<crate::video::YoutubeVideoPlayer>,
     pub(crate) yt_video_image: Option<crate::gfx::ImageId>,
+    pub(crate) flow_video_url: Option<String>,
+    pub(crate) flow_video_song_id: Option<String>,
     pub(crate) yt_picker_open: bool,
     pub(crate) yt_quality_open: bool,
     pub(crate) yt_res_label: Option<(u32, u32)>,
@@ -435,6 +437,8 @@ impl Shell {
             canvas_bg: None,
             yt_video: None,
             yt_video_image: None,
+            flow_video_url: None,
+            flow_video_song_id: None,
             yt_picker_open: false,
             yt_quality_open: false,
             yt_res_label: None,
@@ -644,9 +648,24 @@ impl Shell {
                         }
                     }
                 }
+                Reply::FlowVideoUrl { song_id, url, width, height } => {
+                    let wants = settings_prefs::yt_video_enabled(&self.settings) || self.theme.is_youtube_video();
+                    if self.current.as_ref().is_some_and(|s| s.id == song_id) && wants {
+                        if let Some(old) = self.yt_video.take() {
+                            old.dispose(renderer);
+                            self.yt_video_image = None;
+                        }
+                        self.yt_ambient.reset();
+                        self.yt_res_label = (width > 0 && height > 0).then_some((width, height));
+                        self.flow_video_song_id = Some(song_id);
+                        self.flow_video_url = Some(url);
+                    }
+                }
                 Reply::VideoStream { song_id, stream } => {
                     let wants = settings_prefs::yt_video_enabled(&self.settings) || self.theme.is_youtube_video();
                     if self.current.as_ref().is_some_and(|s| s.id == song_id) && wants {
+                        self.flow_video_url = None;
+                        self.flow_video_song_id = None;
                         if let Some(old) = self.yt_video.take() {
                             old.dispose(renderer);
                             self.yt_video_image = None;
@@ -952,7 +971,7 @@ impl Shell {
                     self.yt_choices_loading = false;
                 }
             }
-            gpu @ (Reply::Canvas { .. } | Reply::CollectionCanvas { .. } | Reply::ArtistClip { .. } | Reply::VideoStream { .. }) => {
+            gpu @ (Reply::Canvas { .. } | Reply::CollectionCanvas { .. } | Reply::ArtistClip { .. } | Reply::VideoStream { .. } | Reply::FlowVideoUrl { .. }) => {
                 // keep only the newest pending gpu reply of each kind while hidden
                 self.deferred.retain(|prev| std::mem::discriminant(prev) != std::mem::discriminant(&gpu));
                 self.deferred.push(gpu);
@@ -1774,6 +1793,27 @@ impl Shell {
 
     // keyboard shortcuts, true when one was used
     // Requests a song's video honoring any saved per-song link and chosen quality cap.
+    pub(crate) fn flow_video_state(&self) -> Option<(&str, f64, bool, bool)> {
+        let wants = settings_prefs::yt_video_enabled(&self.settings) || self.theme.is_youtube_video();
+        if !wants
+            || !self.full_open
+            || self.hidden
+            || self.restricted
+            || self.settings_ui.open
+            || self.sheet.is_open()
+            || self.yt_picker_open
+            || self.yt_quality_open
+        {
+            return None;
+        }
+        let song_id = self.current.as_ref()?.id.as_str();
+        if self.flow_video_song_id.as_deref() != Some(song_id) {
+            return None;
+        }
+        let url = self.flow_video_url.as_deref()?;
+        Some((url, self.position(), !self.playing(), false))
+    }
+
     pub(crate) fn request_yt_video(&self, song: SongItem, max_height: u32) {
         let saved = self.settings.prefs.pointer(&format!("/nowPlaying/videoLinks/{}", song.id))
             .and_then(|v| v.as_str());

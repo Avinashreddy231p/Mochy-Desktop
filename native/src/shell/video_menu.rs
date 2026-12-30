@@ -11,7 +11,14 @@ use mochy_core::modules::built_in::FLOW_VIDEO;
 use serde_json::json;
 
 const MUTED: Color = Color::WHITE.with_alpha(0.56);
-const QUALITIES: [(&str, &str); 4] = [("1080", "1080p"), ("720", "720p"), ("480", "480p"), ("360", "360p")];
+const QUALITIES: [(&str, &str); 6] = [
+    ("2160", "4K"),
+    ("1440", "2K"),
+    ("1080", "1080p"),
+    ("720", "720p"),
+    ("480", "480p"),
+    ("360", "360p"),
+];
 
 fn flow_module(shell: &Shell) -> Option<mochy_core::modules::Module> {
     shell.modules.list.iter().find(|m| m.id == FLOW_VIDEO).cloned()

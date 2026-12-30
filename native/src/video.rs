@@ -1392,9 +1392,21 @@ fn run_yt_video(
     edges: &Mutex<Option<VideoEdgeColors>>,
     wake: &Wake,
 ) {
-    let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else { return };
-    let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build() else { return };
-    let Some(http) = yt_http_client() else { return };
+    let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else {
+        progress_pct.store(100, Ordering::Relaxed);
+        wake();
+        return;
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else {
+        progress_pct.store(100, Ordering::Relaxed);
+        wake();
+        return;
+    };
+    let Some(http) = yt_http_client() else {
+        progress_pct.store(100, Ordering::Relaxed);
+        wake();
+        return;
+    };
 
     progress_pct.store(20, Ordering::Relaxed);
     wake();
@@ -1437,7 +1449,11 @@ fn run_yt_video(
     };
     progress_pct.store(45, Ordering::Relaxed);
     wake();
-    let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else { return };
+    let Ok(avcc_cfg) = parse_avcc_config(&init.avcc) else {
+        progress_pct.store(100, Ordering::Relaxed);
+        wake();
+        return;
+    };
     let length_size = avcc_cfg.length_size;
 
     let make_decoder = || {
@@ -1457,7 +1473,7 @@ fn run_yt_video(
     let mut scaler = YuvScaler::default();
     let mut buf = vec![0u8; frame_bytes];
     let mut last_seg: Option<usize> = None;
-    let mut prefetched: Option<(usize, tokio::task::JoinHandle<Option<Vec<u8>>>)> = None;
+    let mut prefetched: VecDeque<(usize, tokio::task::JoinHandle<Option<Vec<u8>>>)> = VecDeque::new();
     let mut last_edge_sample: Option<Instant> = None;
     let mut hidden_since: Option<Instant> = None;
 
@@ -1495,14 +1511,21 @@ fn run_yt_video(
             decoder = Some(make_decoder());
             pending.clear();
         }
-        let frag_opt = match prefetched.take() {
-            Some((pidx, handle)) if pidx == seg_idx => rt.block_on(handle).ok().flatten(),
-            Some((_, handle)) => {
+        let mut frag_opt: Option<Vec<u8>> = None;
+        while let Some((pidx, handle)) = prefetched.pop_front() {
+            if pidx == seg_idx {
+                frag_opt = rt.block_on(handle).ok().flatten();
+                break;
+            } else if pidx < seg_idx {
                 handle.abort();
-                rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end))
+            } else {
+                prefetched.push_front((pidx, handle));
+                break;
             }
-            None => rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end)),
-        };
+        }
+        if frag_opt.is_none() {
+            frag_opt = rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end));
+        }
         let Some(frag_bytes) = frag_opt else {
             std::thread::sleep(Duration::from_millis(300));
             continue;
@@ -1511,14 +1534,20 @@ fn run_yt_video(
             progress_pct.store(75, Ordering::Relaxed);
             wake();
         }
-        // Prefetch the next segment in the background while decoding this one so playback never stalls on HTTP
-        if let Some(&next_seg) = segments.get(seg_idx + 1) {
-            let http_c = http.clone();
-            let stream_c = stream.clone();
-            let handle = rt.spawn(async move {
-                fetch_yt_range(&http_c, &stream_c, next_seg.byte_start, next_seg.byte_end).await
-            });
-            prefetched = Some((seg_idx + 1, handle));
+        // Keep 2 segments prefetching concurrently in the background so playback never stalls on HTTP
+        for ahead in 1..=2usize {
+            let next_idx = seg_idx + ahead;
+            if prefetched.iter().any(|(i, _)| *i == next_idx) {
+                continue;
+            }
+            if let Some(&next_seg) = segments.get(next_idx) {
+                let http_c = http.clone();
+                let stream_c = stream.clone();
+                let handle = rt.spawn(async move {
+                    fetch_yt_range(&http_c, &stream_c, next_seg.byte_start, next_seg.byte_end).await
+                });
+                prefetched.push_back((next_idx, handle));
+            }
         }
         last_seg = Some(seg_idx);
         let samples = parse_fragment_samples(&frag_bytes, &init);

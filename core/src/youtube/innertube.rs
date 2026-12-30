@@ -1517,6 +1517,80 @@ impl InnerTube {
         super::flow_ladder::resolve_video_stream(self, video_id, max_height).await
     }
 
+    /// Resolves an adaptive H.264, VP9, or AV1 video stream (up to 4K 2160p) for hardware-accelerated playback via FlowProxy + WebView.
+    pub async fn video_stream_4k_with_client(
+        &self,
+        client: &YouTubeClient,
+        video_id: &str,
+        max_height: u32,
+    ) -> Result<(VideoStreamInfo, String), String> {
+        let response = self.player_with_retry(client, video_id).await?;
+        let formats = response.get("streamingData").get("adaptiveFormats").array();
+        let mut candidates: Vec<(u32, u8, u32, String, &Json)> = formats
+            .iter()
+            .filter_map(|f| {
+                let mime = f.get("mimeType").string()?;
+                let family = super::flow_codec::VideoCodecFamily::from_mime(&mime);
+                if !family.is_supported() || !mime.starts_with("video/") {
+                    return None;
+                }
+                let _url = f.get("url").string()?;
+                let h = f.get("height").int().and_then(|v| u32::try_from(v).ok())?;
+                let br = f.get("bitrate").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+                // Prefer H.264 <= 1080p for compatibility, VP9/AV1 for 1440p/4K
+                let prio = match family {
+                    super::flow_codec::VideoCodecFamily::Vp9 => 3,
+                    super::flow_codec::VideoCodecFamily::Av1 => 2,
+                    super::flow_codec::VideoCodecFamily::H264 => 1,
+                    super::flow_codec::VideoCodecFamily::Other => 0,
+                };
+                let container = mime.split(';').next().unwrap_or("video/mp4").trim().to_string();
+                (h >= 240).then_some((h, prio, br, container, f))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Err(format!("{}: no H.264/VP9/AV1 video stream", client.name));
+        }
+        candidates.sort_by_key(|(h, prio, br, _, _)| (*h, *prio, *br));
+        let chosen = candidates
+            .iter()
+            .rev()
+            .find(|(h, _, _, _, _)| *h <= max_height)
+            .or_else(|| candidates.first())
+            .ok_or_else(|| format!("{}: no matching video stream", client.name))?;
+        let f = chosen.4;
+        let url = f.get("url").string().ok_or_else(|| "missing stream url".to_string())?;
+        let width = f.get("width").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+        let height = chosen.0;
+        let fps = f.get("fps").int().and_then(|v| u32::try_from(v).ok()).unwrap_or(30);
+        let range = |name: &str| -> Option<(u64, u64)> {
+            let obj = f.get(name);
+            Some((
+                obj.get("start").string()?.parse().ok()?,
+                obj.get("end").string()?.parse().ok()?,
+            ))
+        };
+        let mut headers = HashMap::new();
+        headers.insert("User-Agent".into(), client.user_agent.into());
+        if client.send_origin_headers {
+            headers.insert("Origin".into(), client.api_origin.into());
+            headers.insert("Referer".into(), format!("{}/", client.api_origin));
+        }
+        let info = VideoStreamInfo {
+            video_id: video_id.to_string(),
+            url,
+            headers,
+            width,
+            height,
+            fps,
+            init_range: range("initRange"),
+            index_range: range("indexRange"),
+            content_length: f.get("contentLength").string().and_then(|s| s.parse().ok()),
+            duration: f.get("approxDurationMs").string().and_then(|s| s.parse::<f64>().ok()).map(|ms| ms / 1000.0),
+        };
+        Ok((info, chosen.3.clone()))
+    }
+
     pub async fn video_stream_with_client(
         &self,
         client: &YouTubeClient,
