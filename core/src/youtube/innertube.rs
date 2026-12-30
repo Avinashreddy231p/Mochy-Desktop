@@ -1514,15 +1514,23 @@ impl InnerTube {
     // resolves an adaptive h.264 mp4 video stream for pure rust playback in the player cover
     pub async fn video_stream(&self, video_id: &str, high_quality: bool) -> Result<VideoStreamInfo, String> {
         let max_height = if high_quality { 720 } else { 480 };
-        let clients = [YouTubeClient::VISION_OS, YouTubeClient::IPAD_OS];
-        for client in &clients {
-            let Ok(response) = self.player_with_retry(client, video_id).await else { continue };
-            let Some(picked) = self.pick_video_stream(&response, client, video_id, max_height) else { continue };
-            if self.serves_whole_url(&picked.url, &picked.headers, picked.content_length).await {
-                return Ok(picked);
-            }
+        super::flow_ladder::resolve_video_stream(self, video_id, max_height).await
+    }
+
+    pub async fn video_stream_with_client(
+        &self,
+        client: &YouTubeClient,
+        video_id: &str,
+        max_height: u32,
+    ) -> Result<VideoStreamInfo, String> {
+        let response = self.player_with_retry(client, video_id).await?;
+        let picked = self
+            .pick_video_stream(&response, client, video_id, max_height)
+            .ok_or_else(|| format!("{}: no H.264 MP4 stream", client.name))?;
+        if self.serves_whole_url(&picked.url, &picked.headers, picked.content_length).await {
+            return Ok(picked);
         }
-        Err("Couldn't find a playable H.264 video stream.".into())
+        Err(format!("{}: stream rejected (403/bot)", client.name))
     }
 
     fn pick_video_stream(

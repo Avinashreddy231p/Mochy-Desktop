@@ -6,6 +6,7 @@ use serde_json::Value;
 pub const DEFAULT_LOOK: &str = "look-bento";
 pub const YOUTUBE_MUSIC: &str = "source.youtube-music";
 pub const MONOCHROME: &str = "source.monochrome";
+pub const FLOW_VIDEO: &str = "source.flow-video";
 
 struct BuiltIn {
     id: &'static str,
@@ -24,6 +25,7 @@ const BUILT_IN: &[BuiltIn] = &[
     BuiltIn { id: "look.mochy", enabled: false, files: files!("looks/mochy": "manifest.json", "look.css") },
     BuiltIn { id: "look.classic", enabled: false, files: files!("looks/classic": "manifest.json", "look.css") },
     BuiltIn { id: MONOCHROME, enabled: true, files: files!("sources/monochrome": "manifest.json") },
+    BuiltIn { id: FLOW_VIDEO, enabled: true, files: files!("sources/flow-video": "manifest.json") },
     BuiltIn { id: "source.jiosaavn", enabled: false, files: files!("sources/jiosaavn": "manifest.json") },
     BuiltIn { id: "source.navidrome", enabled: false, files: files!("sources/navidrome": "manifest.json", "icon.svg") },
     BuiltIn { id: YOUTUBE_MUSIC, enabled: true, files: files!("sources/youtube-music": "manifest.json", "icon.svg") },

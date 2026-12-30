@@ -1936,8 +1936,18 @@ impl Backend {
                                 }
                                 Request::VideoStream { song, high_quality } => {
                                     let song_id = song.id.clone();
+                                    let flow_max_h = mods.read().await.iter()
+                                        .find(|m| m.id == modules::built_in::FLOW_VIDEO && m.enabled)
+                                        .and_then(|m| m.settings.iter().find(|s| s.key == "max_height").map(|s| m.value(s)))
+                                        .and_then(|v| v.parse::<u32>().ok());
                                     let stream = match innertube.find_music_video_id(&song).await {
-                                        Some(vid) => innertube.video_stream(&vid, high_quality).await.ok(),
+                                        Some(vid) => {
+                                            if let Some(max_h) = flow_max_h {
+                                                mochy_core::youtube::flow_ladder::resolve_video_stream(&innertube, &vid, max_h).await.ok()
+                                            } else {
+                                                innertube.video_stream(&vid, high_quality).await.ok()
+                                            }
+                                        }
                                         None => None,
                                     };
                                     Some(Reply::VideoStream { song_id, stream })

@@ -1,0 +1,11 @@
+{
+  "id": "flow-video",
+  "name": "Flow Video Engine",
+  "version": "1.0",
+  "author": "Flow-Desktop",
+  "description": "Multi-client Innertube video ladder ported from Flow-Desktop (visionOS, Android VR, Android, iOS) with per-client timeout and bot-wall cooldown.",
+  "resources": ["stream"],
+  "settings": [
+    { "key": "max_height", "label": "Max quality", "type": "select", "default": "720", "options": ["1080", "720", "480", "360"] }
+  ]
+}
