@@ -1963,6 +1963,10 @@ impl Backend {
                                     Some(Reply::Modules(list.clone()))
                                 }
                                 Request::ModuleSave(module) => {
+                                    if module.id == modules::built_in::MONOCHROME {
+                                        let _ = monochrome.set_enabled(module.enabled);
+                                        let _ = outgoing.send(Reply::MonochromeStatus(monochrome.status()));
+                                    }
                                     let mut list = mods.write().await;
                                     let done = module_store::change(&library.data_dir(), &mut list, module);
                                     // the page already shows the change, so it hears how things really are even when that failed

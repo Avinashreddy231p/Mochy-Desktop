@@ -86,6 +86,7 @@ app:open rail-item { padding: 0px 10px }
 app:open rail-item.playlist, app:open rail-item.liked, app:open rail-item.new { padding: 0px 5px }
 rail-item:hover { background: var(--surface-hover); color: white; transform: none }
 rail-item:selected { background: var(--pill-active); color: white }
+rail-name { display: none }
 app:open rail-name { display: block; font-size: 13px }
 rail-line { height: 1px; margin: 10px 0px; background: var(--border) }
 rail-cover, rail-cover.new { width: 34px; height: 34px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border) }

@@ -29,6 +29,7 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, module: &Module) -> El<
         .child(enable_card(shell, ui, module))
         .child(info_card(shell, module))
         .child_opt(can_check(module).then(|| check_row(shell, ui, module)))
+        .child_opt((module.id == mochy_core::modules::built_in::MONOCHROME).then(|| super::settings_modules::monochrome_card(shell, ui)))
         .child_opt((!module.settings.is_empty()).then(|| options(shell, ui, module)))
         .child_opt((module.stylesheet_name().is_some() && !crate::system::MOBILE).then(|| own_look(shell, ui, module)))
         .child_opt(theme_pages(shell, ui, module))
