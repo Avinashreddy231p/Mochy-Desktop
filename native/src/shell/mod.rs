@@ -103,6 +103,11 @@ pub enum PaneTab {
 // a genre opened from a home row has no tile colour to carry over, so it gets the tiles' plain grey
 const GENRE_GREY: Color = Color::hex(0x333333);
 
+enum NavEntry {
+    Route(CollectionPage),
+    Artist(ArtistView),
+}
+
 pub struct Shell {
     pub tab: Tab,
     pub sidebar_open: bool,
@@ -180,6 +185,8 @@ pub struct Shell {
     // the phone's sheet for making a playlist or changing one of yours
     pub playlist_form: playlist_form::PlaylistForm,
     playlist_ui: PlaylistUiState,
+    album_ui: crate::pages::album::AlbumUiState,
+    nav_stack: Vec<NavEntry>,
     // this computer's own queue set aside while the player shows the phone it steers
     pub steer: Option<steer::Steer>,
     // the steered phone's own settings, shown at the top of the settings window
@@ -377,6 +384,8 @@ impl Shell {
             queued_stream_meta: None,
             playlist_form: playlist_form::PlaylistForm::default(),
             playlist_ui: PlaylistUiState::default(),
+            album_ui: crate::pages::album::AlbumUiState::default(),
+            nav_stack: Vec::new(),
             steer: None,
             clock: 0.0,
             clock_at: 0.0,
@@ -816,7 +825,11 @@ impl Shell {
                 }
             }
             Reply::PlaylistAnalytics(analytics) => {
-                self.playlist_ui.accept_analytics(*analytics);
+                if analytics.playlist_id.starts_with("album:") {
+                    self.album_ui.accept_analytics(*analytics);
+                } else {
+                    self.playlist_ui.accept_analytics(*analytics);
+                }
             }
             Reply::Settings(s) => {
                 let was_yt = settings_prefs::yt_video_enabled(&self.settings);
@@ -908,6 +921,9 @@ impl Shell {
                         }
                     }
                 }
+            }
+            Reply::ArtistAvatars(found) => {
+                self.album_ui.accept_avatars(found);
             }
             Reply::SongAbout { song_id, about } => self.song_about.accept(&song_id, about),
             gpu @ (Reply::Canvas { .. } | Reply::CollectionCanvas { .. } | Reply::ArtistClip { .. } | Reply::VideoStream { .. }) => {
@@ -1314,10 +1330,41 @@ impl Shell {
         Covers::new(&mut self.images, &self.backend, scale)
     }
 
+    fn push_nav(&mut self, entry: NavEntry) {
+        if self.nav_stack.len() >= 20 {
+            self.nav_stack.remove(0);
+        }
+        self.nav_stack.push(entry);
+    }
+
+    fn restore_prev_nav(&mut self) -> bool {
+        match self.nav_stack.pop() {
+            Some(NavEntry::Route(prev)) => {
+                self.artist = None;
+                self.route = Some(prev);
+                true
+            }
+            Some(NavEntry::Artist(prev)) => {
+                self.route = None;
+                self.artist = Some(prev);
+                true
+            }
+            None => false,
+        }
+    }
+
     // opens an album or playlist page over the current tab, morphing smoothly out of the clicked card's rect
     pub fn open(&mut self, opened: Opened, from: Option<Rect>) {
-        if let CollectionId::Playlist(pid) = &opened.id {
-            self.backend.record_playlist_visit(pid.clone());
+        if let Some(prev) = self.route.take() {
+            if prev.opened.id != opened.id {
+                self.push_nav(NavEntry::Route(prev));
+            }
+        } else if let Some(prev) = self.artist.take() {
+            self.push_nav(NavEntry::Artist(prev));
+        }
+        match &opened.id {
+            CollectionId::Playlist(pid) => self.backend.record_playlist_visit(pid.clone()),
+            CollectionId::Album(aid) => self.backend.record_playlist_visit(format!("album:{aid}")),
         }
         self.backend.collection(opened.id.clone());
         self.closing_route = None;
@@ -1331,26 +1378,52 @@ impl Shell {
         if needle.is_empty() {
             return false;
         }
-        let found = self
+        let mut members: Vec<&mochy_core::local::LocalTrack> = self
             .local
             .tracks
             .iter()
-            .find(|t| {
+            .filter(|t| {
                 let lbl = if t.album.trim().is_empty() { "Unknown album" } else { t.album.trim() };
                 lbl.eq_ignore_ascii_case(needle)
             })
-            .map(|t| if t.album.trim().is_empty() { "Unknown album".to_string() } else { t.album.trim().to_string() });
-        let Some(exact_album) = found else {
+            .collect();
+        if members.is_empty() {
             return false;
+        }
+        members.sort_by_key(|t| (t.track.unwrap_or(u32::MAX), t.title.to_ascii_lowercase()));
+        let exact_album = if members[0].album.trim().is_empty() {
+            "Unknown album".to_string()
+        } else {
+            members[0].album.trim().to_string()
         };
-        self.close_route();
-        self.close_artist();
+        let cover = members.iter().find(|t| t.has_art).map(|t| format!("local-art:{}", t.id));
+        let songs: Vec<SongItem> = members.iter().map(|t| t.song()).collect();
+        let subtitle = members.first().map(|t| t.artist.clone()).unwrap_or_default();
+        if let Some(prev) = self.route.take() {
+            let next_id = CollectionId::Album(format!("local:{exact_album}"));
+            if prev.opened.id != next_id {
+                self.push_nav(NavEntry::Route(prev));
+            }
+        } else if let Some(prev) = self.artist.take() {
+            self.push_nav(NavEntry::Artist(prev));
+        }
         self.full_open = false;
-        self.tab = Tab::Local;
-        self.local.filter = 1; // "Albums"
-        self.local.selected_artist = None;
-        self.local.selected_album = Some(exact_album);
-        self.local.menu_open = false;
+        let opened = Opened {
+            id: CollectionId::Album(format!("local:{exact_album}")),
+            title: exact_album.clone(),
+            cover: cover.clone(),
+        };
+        let mut page = CollectionPage::new(opened);
+        page.loaded = Some(Ok(crate::backend::Collection {
+            title: exact_album,
+            subtitle,
+            cover,
+            songs,
+            ..crate::backend::Collection::default()
+        }));
+        self.closing_route = None;
+        self.route_from = None;
+        self.route = Some(page);
         true
     }
 
@@ -1365,7 +1438,13 @@ impl Shell {
         } else {
             id
         };
-        self.close_route();
+        if let Some(prev) = self.route.take() {
+            self.push_nav(NavEntry::Route(prev));
+        } else if let Some(prev) = self.artist.take() {
+            if prev.id != target_id {
+                self.push_nav(NavEntry::Artist(prev));
+            }
+        }
         self.full_open = false;
         self.backend.artist(&target_id);
         if !name_trimmed.is_empty() {
@@ -1379,6 +1458,7 @@ impl Shell {
     pub(crate) fn close_artist(&mut self) {
         if let Some(view) = self.artist.take() {
             self.closing_artist = Some(view);
+            self.restore_prev_nav();
         }
     }
 
@@ -1401,9 +1481,22 @@ impl Shell {
         }
     }
 
+    /// Dismisses any open album/playlist/artist view without popping `nav_stack`
+    /// (used for top-level tab navigation like Downloads, Stats, Home, Library, Search).
+    pub(crate) fn clear_routes(&mut self) {
+        self.nav_stack.clear();
+        if let Some(page) = self.route.take() {
+            self.closing_route = Some(page);
+        }
+        if let Some(view) = self.artist.take() {
+            self.closing_artist = Some(view);
+        }
+    }
+
     pub fn close_route(&mut self) {
         if let Some(page) = self.route.take() {
             self.closing_route = Some(page);
+            self.restore_prev_nav();
         }
     }
 
@@ -1433,8 +1526,7 @@ impl Shell {
     // a genre row's header on home opens that genre the way its tile in search does
     fn open_category(&mut self, browse_id: String, params: Option<String>, title: String) {
         self.tab = Tab::Search;
-        self.close_route();
-        self.close_artist();
+        self.clear_routes();
         self.backend.category(&browse_id, params.as_deref());
         self.search.category = Some(crate::pages::search::Category { title, color: GENRE_GREY, browse_id, items: None });
     }
@@ -1631,8 +1723,7 @@ impl Shell {
             ("f", true, false) => {
                 self.tab = Tab::Search;
                 self.focus_search = true;
-                self.close_route();
-                self.close_artist();
+                self.clear_routes();
             }
             ("b", true, true) => self.sidebar_open = !self.sidebar_open,
             ("l", true, false) => self.toggle_pane(PaneTab::Lyrics),
@@ -1705,15 +1796,13 @@ impl Shell {
     pub(super) fn show_downloads(&mut self) {
         self.tab = Tab::Downloads;
         self.full_open = false;
-        self.close_route();
-        self.close_artist();
+        self.clear_routes();
     }
 
     pub(super) fn show_stats(&mut self) {
         self.tab = Tab::Stats;
         self.full_open = false;
-        self.close_route();
-        self.close_artist();
+        self.clear_routes();
         self.stats.ensure_loaded(&self.backend);
     }
 
@@ -1802,18 +1891,15 @@ impl Shell {
         }
         if nav(ui, "nav-home") || ui.clicked(id("corner-logo")) {
             self.tab = Tab::Home;
-            self.close_route();
-            self.close_artist();
+            self.clear_routes();
         }
         if nav(ui, "nav-library") || ui.clicked(id("home-offline-library")) {
             self.tab = Tab::Library;
-            self.close_route();
-            self.close_artist();
+            self.clear_routes();
         }
         if nav(ui, "nav-local") || ui.clicked(id("home-offline-local")) {
             self.tab = Tab::Local;
-            self.close_route();
-            self.close_artist();
+            self.clear_routes();
             self.backend.local_tracks();
         }
         if nav(ui, "nav-downloads") || ui.clicked(id("home-offline-downloads")) {
@@ -1843,8 +1929,7 @@ impl Shell {
         if nav(ui, "nav-search") {
             self.tab = Tab::Search;
             self.focus_search = true;
-            self.close_route();
-            self.close_artist();
+            self.clear_routes();
         }
         // the song chip opens the full player, and with nothing playing it just starts playback
         if ui.clicked(id("pill-chip")) {
@@ -2596,6 +2681,164 @@ impl Shell {
                 }
                 PlaylistAction::OpenPlaylist(opened) => {
                     self.open(opened, ui.clicked_rect());
+                }
+                PlaylistAction::OpenAlbum(opened) => {
+                    self.open(opened, ui.clicked_rect());
+                }
+                PlaylistAction::OpenArtist(aid, name) => {
+                    self.open_artist(aid, name, ui.clicked_rect());
+                }
+            }
+            return;
+        }
+        let is_album = matches!(&page.opened.id, CollectionId::Album(_));
+        if is_album {
+            let is_local_alb = matches!(&page.opened.id, CollectionId::Album(aid) if aid.starts_with("local:"));
+            let snap = self.library.snapshot();
+            let album_stat = match &page.opened.id {
+                CollectionId::Album(aid) => snap.and_then(|s| {
+                    let clean_aid = aid.strip_prefix("local:").unwrap_or(aid.trim());
+                    s.album_stats.get(clean_aid).or_else(|| s.album_stats.get(&page.opened.title.trim().to_lowercase()))
+                }),
+                _ => None,
+            };
+            let downloaded_ids = self.backend.downloads.ready_ids();
+            let active_download_ids: HashSet<String> = self.backend.downloads.active_ids().into_iter().collect();
+            let dl_total = page.songs().len();
+            let dl_done = page.songs().iter().filter(|s| downloaded_ids.contains(&s.id)).count();
+            let dl_active = page.songs().iter().any(|s| active_download_ids.contains(&s.id));
+            let dl_pct = if dl_total > 0 { (dl_done as f32 / dl_total as f32).clamp(0.0, 1.0) } else { 0.0 };
+            let motion = playlist::PlaylistMotion::from_progress(route_open);
+            let action = {
+                let mut covers = Covers::new(&mut self.images, &self.backend, scale);
+                playlist::backdrop(scene, &mut covers, page.cover(), main, theme, motion);
+                let (view, action) = crate::pages::album::view(
+                    &mut self.album_ui,
+                    ui,
+                    &mut covers,
+                    &frame,
+                    main,
+                    &page.opened,
+                    page.loaded.as_ref(),
+                    snap,
+                    album_stat,
+                    &self.local.tracks,
+                    &self.liked_ids,
+                    &downloaded_ids,
+                    &active_download_ids,
+                    playing_id.as_deref(),
+                    sounding,
+                    is_local_alb,
+                    motion,
+                );
+                ui.render(scene, text, view, main);
+                // draw crisp real-time circular progress ring over the Album Download button while active
+                if dl_active {
+                    if let Some(r) = ui.rect(id("alb-dl")) {
+                        let cx = r.x + r.w * 0.5;
+                        let cy = r.y + r.h * 0.5;
+                        let radius = r.w.min(r.h) * 0.5 - 1.5;
+                        let steps = 40usize;
+                        let filled = (dl_pct * steps as f32).round() as usize;
+                        for k in 0..steps {
+                            let angle = -std::f32::consts::FRAC_PI_2 + (k as f32 / steps as f32) * std::f32::consts::TAU;
+                            let dot = if k < filled { 1.7 } else { 1.1 };
+                            let col = if k < filled { crate::theme::ACCENT } else { Color::WHITE.with_alpha(0.18) };
+                            scene.fill(Rect::new(cx + radius * angle.cos() - dot, cy + radius * angle.sin() - dot, dot * 2.0, dot * 2.0), dot, col);
+                        }
+                    }
+                }
+                action
+            };
+            let songs = page.songs().to_vec();
+            let alb_title = page.opened.title.clone();
+            let alb_cover = page.opened.cover.clone();
+            let reload = page.opened.id.clone();
+            if is_closing {
+                self.closing_route = Some(page);
+                return;
+            }
+            self.route = Some(page);
+            use crate::pages::album::Action as AlbumAction;
+            match action {
+                AlbumAction::None => {}
+                AlbumAction::Back => self.close_route(),
+                AlbumAction::Retry => {
+                    if !is_local_alb {
+                        self.backend.collection(reload);
+                    }
+                }
+                AlbumAction::Play(list, i) => {
+                    if is_local_alb {
+                        self.play_list_local(list, i);
+                    } else {
+                        self.play_list(list, i);
+                    }
+                }
+                AlbumAction::Shuffle(list) => {
+                    self.set_shuffle(true);
+                    if is_local_alb {
+                        self.play_list_local(list, 0);
+                    } else {
+                        self.play_list(list, 0);
+                    }
+                }
+                AlbumAction::Download => {
+                    if !songs.is_empty() {
+                        let group_id = match &reload {
+                            CollectionId::Album(aid) => format!("album:{aid}"),
+                            CollectionId::Playlist(pid) => pid.clone(),
+                        };
+                        self.backend.download_playlist(
+                            crate::downloads::DownloadPlaylist {
+                                id: group_id,
+                                title: alb_title.clone(),
+                                songs,
+                                cover: alb_cover.clone(),
+                                cover_file: None,
+                            },
+                            None,
+                            settings_prefs::high_quality_stream(&self.settings),
+                        );
+                        self.show_downloads();
+                        self.toast(format!("Downloading \u{201c}{alb_title}\u{201d}\u{2026}"));
+                    }
+                }
+                AlbumAction::OpenDownloads => self.show_downloads(),
+                AlbumAction::AlbumMenu(anchor, at_pointer) => {
+                    let at = if at_pointer { ui.input.pointer } else { None };
+                    let target = sheet::Target::Album(mochy_core::youtube::models::AlbumItem {
+                        browse_id: match &reload {
+                            CollectionId::Album(aid) => aid.clone(),
+                            CollectionId::Playlist(pid) => pid.clone(),
+                        },
+                        playlist_id: None,
+                        title: alb_title.clone(),
+                        artists: songs.first().map(|s| s.artists.clone()).unwrap_or_default(),
+                        year: None,
+                        thumbnail: alb_cover.clone().unwrap_or_default(),
+                        explicit: false,
+                    });
+                    sheet::open(self, target, anchor, at);
+                }
+                AlbumAction::ToggleLike(song) => self.backend.toggle_like(song),
+                AlbumAction::RowMenu(song, anchor, at_pointer) => {
+                    let at = if at_pointer { ui.input.pointer } else { None };
+                    sheet::open(self, sheet::Target::Song { song, playlist: None, queued: None }, anchor, at);
+                }
+                AlbumAction::OpenArtist(aid, name) => self.open_artist(aid, name, ui.clicked_rect()),
+                AlbumAction::OpenAlbum(opened) => self.open(opened, ui.clicked_rect()),
+                AlbumAction::OpenOnline => {
+                    let lead = songs.first().and_then(|s| s.artists.first()).map(|a| a.name.clone()).unwrap_or_default();
+                    let first_song = songs.first().map(|s| s.title.clone()).unwrap_or_default();
+                    let aid = format!("lookup:{}|{lead}|{first_song}", alb_title.trim());
+                    self.open(Opened { id: CollectionId::Album(aid), title: alb_title, cover: alb_cover }, ui.clicked_rect());
+                }
+                AlbumAction::FetchArtistAvatars(list) => {
+                    self.backend.artist_avatars(list);
+                }
+                AlbumAction::RequestAnalytics(id, list, rank, total_ranked, tier) => {
+                    self.backend.playlist_analytics(id, list, None, rank, total_ranked, tier);
                 }
             }
             return;

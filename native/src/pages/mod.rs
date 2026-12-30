@@ -1,5 +1,6 @@
 // the pages that fill the main area, one file each, and what they need to ask for covers while they build
 
+pub mod album;
 pub mod artist;
 pub mod artwork;
 pub mod collection;

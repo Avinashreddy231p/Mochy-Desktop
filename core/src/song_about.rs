@@ -19,6 +19,83 @@ const SONG_KINDS: &[&str] = &["Q7366", "Q134556", "Q2188189", "Q105543609", "Q55
 
 static ABOUT_CACHE: OnceLock<Mutex<HashMap<String, SongAbout>>> = OnceLock::new();
 static AVATAR_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+pub fn cached_artist_avatar(id: Option<&str>, name: &str) -> Option<String> {
+    let cache = AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let guard = cache.lock().ok()?;
+    let id_clean = id.map(str::trim).filter(|s| !s.is_empty());
+    let name_key = format!("name:{}", name.trim().to_lowercase());
+    id_clean
+        .and_then(|aid| guard.get(aid).cloned())
+        .or_else(|| if !name.trim().is_empty() { guard.get(&name_key).cloned() } else { None })
+}
+
+pub async fn resolve_artist_avatars(innertube: &InnerTube, artists: &[(Option<String>, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (id_opt, raw_name) in artists {
+        let name = raw_name.trim();
+        let aid = id_opt.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if aid.is_none() && name.is_empty() {
+            continue;
+        }
+        if let Some(url) = cached_artist_avatar(aid, name) {
+            out.push((name.to_lowercase(), url));
+            continue;
+        }
+        let mut found_url: Option<String> = None;
+        let mut resolved_id: Option<String> = aid.map(str::to_string);
+        if let Some(id) = aid {
+            if let Ok(page) = innertube.artist(id).await {
+                if let Some(url) = page.artist.thumbnail.filter(|u| !u.is_empty()) {
+                    found_url = Some(url);
+                }
+            }
+        }
+        if found_url.is_none() && !name.is_empty() {
+            if let Ok(res) = innertube.search(name, "artists").await {
+                let needle = name.to_lowercase();
+                let mut fallback: Option<(Option<String>, String)> = None;
+                for item in res.items {
+                    if let crate::youtube::models::YTItem::Artist(a) = item {
+                        let thumb = a.thumbnail.filter(|u| !u.is_empty());
+                        let id_c = (!a.id.trim().is_empty()).then_some(a.id);
+                        if let Some(url) = thumb {
+                            if a.title.trim().to_lowercase() == needle {
+                                resolved_id = resolved_id.or(id_c);
+                                found_url = Some(url);
+                                break;
+                            }
+                            if fallback.is_none() {
+                                fallback = Some((id_c, url));
+                            }
+                        }
+                    }
+                }
+                if found_url.is_none() {
+                    if let Some((id_c, url)) = fallback {
+                        resolved_id = resolved_id.or(id_c);
+                        found_url = Some(url);
+                    }
+                }
+            }
+        }
+        if let Some(url) = found_url {
+            if let Ok(mut m) = AVATAR_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+                if m.len() >= 256 {
+                    m.clear();
+                }
+                if let Some(ref id) = resolved_id {
+                    m.insert(id.clone(), url.clone());
+                }
+                if !name.is_empty() {
+                    m.insert(format!("name:{}", name.to_lowercase()), url.clone());
+                }
+            }
+            out.push((name.to_lowercase(), url));
+        }
+    }
+    out
+}
 static MXM_TOKEN: OnceLock<tokio::sync::Mutex<Option<String>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

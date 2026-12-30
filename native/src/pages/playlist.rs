@@ -83,6 +83,12 @@ pub enum ViewMode {
     Compact,
     Masonry,
     Pinterest,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContentTab {
+    #[default]
+    Tracks,
     Albums,
     Artists,
 }
@@ -101,6 +107,7 @@ pub struct PlaylistUiState {
     pub filter_open: bool,
     pub search_open: bool,
     pub view_mode: ViewMode,
+    pub content_tab: ContentTab,
     pub horizontal_grid: bool,
     pub search: String,
     pub loading_more: bool,
@@ -148,6 +155,7 @@ impl PlaylistUiState {
             self.analytics = None;
             self.analytics_loading = false;
             self.show_more_like = false;
+            self.content_tab = ContentTab::Tracks;
             self.selecting = false;
             self.selected.clear();
             self.add_picker_open = false;
@@ -168,6 +176,11 @@ impl PlaylistUiState {
     }
 
     pub fn active_list_id(&self) -> Id {
+        match self.content_tab {
+            ContentTab::Albums => return id("pl-rows-albums"),
+            ContentTab::Artists => return id("pl-rows-artists"),
+            ContentTab::Tracks => {}
+        }
         match (self.view_mode, self.horizontal_grid) {
             (ViewMode::Comfort, _) => id("pl-rows"),
             (ViewMode::Compact, _) => id("pl-rows-compact"),
@@ -175,8 +188,6 @@ impl PlaylistUiState {
             (ViewMode::Masonry, true) => id("pl-rows-masonry-h"),
             (ViewMode::Pinterest, false) => id("pl-rows-pinterest"),
             (ViewMode::Pinterest, true) => id("pl-rows-pinterest-h"),
-            (ViewMode::Albums, _) => id("pl-rows-albums"),
-            (ViewMode::Artists, _) => id("pl-rows-artists"),
         }
     }
 }
@@ -214,6 +225,8 @@ pub enum Action {
     AddSongsToPlaylist(Vec<SongItem>, String, String),
     NewPlaylistWithSongs(Vec<SongItem>),
     OpenPlaylist(Opened),
+    OpenAlbum(Opened),
+    OpenArtist(String, String),
 }
 
 // lightweight summary stats computed on the fly for the compact hero + stats card
@@ -465,8 +478,9 @@ pub fn view<'a>(
     let view_compact_id = id("pl-view-compact");
     let view_masonry_id = id("pl-view-masonry");
     let view_pinterest_id = id("pl-view-pinterest");
-    let view_albums_id = id("pl-view-albums");
-    let view_artists_id = id("pl-view-artists");
+    let tab_tracks_id = id("pl-tab-tracks");
+    let tab_albums_id = id("pl-tab-albums");
+    let tab_artists_id = id("pl-tab-artists");
     let dir_toggle_id = id("pl-grid-dir");
 
     if ui.clicked(search_open_id) {
@@ -498,11 +512,14 @@ pub fn view<'a>(
     if ui.clicked(view_pinterest_id) {
         state.view_mode = ViewMode::Pinterest;
     }
-    if ui.clicked(view_albums_id) {
-        state.view_mode = ViewMode::Albums;
+    if ui.clicked(tab_tracks_id) {
+        state.content_tab = ContentTab::Tracks;
     }
-    if ui.clicked(view_artists_id) {
-        state.view_mode = ViewMode::Artists;
+    if ui.clicked(tab_albums_id) {
+        state.content_tab = ContentTab::Albums;
+    }
+    if ui.clicked(tab_artists_id) {
+        state.content_tab = ContentTab::Artists;
     }
     if state.view_mode.is_grid() && ui.clicked(dir_toggle_id) {
         state.horizontal_grid = !state.horizontal_grid;
@@ -717,22 +734,22 @@ pub fn view<'a>(
         action = Action::PlaylistMenu(more_id, true);
     }
 
+    // metadata strings
+    let description = collection.and_then(|c| c.description.as_deref()).unwrap_or("");
+    let desc_extra = if description.trim().is_empty() { 0.0 } else { 42.0 };
+    let is_liked = pid == LOCAL_LIKED_ID;
     // responsive split: only side-by-side when both width AND actual available height fit cleanly with zero clipping
     let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
     let avail_h = (area.h - frame.top - frame.bottom).max(320.0);
-    let split = usable >= 860.0 && avail_h >= 540.0;
+    let split = usable >= 860.0 && avail_h >= (540.0 + desc_extra * 0.5);
     let left_w = if split { (usable * 0.31).clamp(296.0, 352.0) } else { usable };
     let cover_size = if split {
-        let by_width = left_w - CARD_PAD * 2.0 - 48.0;
-        let by_height = (avail_h - 468.0).max(96.0);
-        by_width.min(by_height).clamp(96.0, 218.0)
+        let by_width = left_w - CARD_PAD * 2.0 - 52.0;
+        let by_height = (avail_h - 492.0 - desc_extra).max(88.0);
+        by_width.min(by_height).clamp(88.0, 210.0)
     } else {
         (usable * 0.38).clamp(112.0, 164.0)
     };
-
-    // metadata strings
-    let description = collection.and_then(|c| c.description.as_deref()).unwrap_or("");
-    let is_liked = pid == LOCAL_LIKED_ID;
     let is_mirrored = collection.and_then(|c| c.device_name.as_deref()).is_some();
     let creator_name = if is_liked {
         if profile_name.trim().is_empty() { "You".to_string() } else { profile_name.trim().to_string() }
@@ -819,6 +836,7 @@ pub fn view<'a>(
     };
 
     let mut actions_row = row()
+        .no_shrink()
         .gap(10.0)
         .align_center()
         .justify_center()
@@ -1122,6 +1140,32 @@ pub fn view<'a>(
             )
     });
 
+    let tab_seg = |ui: &mut Ui, btn_id: Id, label: &'static str, tab: ContentTab| -> El<'a> {
+        let active = state.content_tab == tab;
+        let lit = hover(ui, btn_id);
+        row()
+            .id(btn_id)
+            .h(24.0)
+            .px(11.0)
+            .no_shrink()
+            .radius(12.0)
+            .center()
+            .bg(if active { ACCENT } else { SURFACE_HOVER.with_alpha(0.45 * lit) })
+            .child(text(label, if active { bold(11.5, ACCENT_INK) } else { font(11.5, TEXT_SECONDARY.lerp(TEXT, lit)) }))
+    };
+    let content_tabs = row()
+        .h(30.0)
+        .no_shrink()
+        .pad(3.0, 3.0, 3.0, 3.0)
+        .gap(2.0)
+        .radius(15.0)
+        .align_center()
+        .bg(Color::WHITE.with_alpha(0.05))
+        .stroke(1.0, BORDER_SUBTLE)
+        .child(tab_seg(ui, tab_tracks_id, "Tracks", ContentTab::Tracks))
+        .child(tab_seg(ui, tab_albums_id, "Albums", ContentTab::Albums))
+        .child(tab_seg(ui, tab_artists_id, "Artists", ContentTab::Artists));
+
     let toolbar_row_1 = row()
         .w_full()
         .no_shrink()
@@ -1142,6 +1186,7 @@ pub fn view<'a>(
                     font(12.0, TEXT_TERTIARY),
                 )),
         )
+        .child(content_tabs)
         .child(row().gap(8.0).align_center().child(search_widget).child(filter_btn));
 
     // Row 2: Sort pills (single-line horizontal scroll on narrow widths so toolbar height stays stable) + view switcher
@@ -1174,17 +1219,18 @@ pub fn view<'a>(
         let lit = hover(ui, btn_id);
         row()
             .id(btn_id)
-            .size(26.0, 22.0)
+            .size(24.0, 22.0)
+            .no_shrink()
             .radius(11.0)
             .center()
             .bg(if active { ACCENT } else { SURFACE_HOVER.with_alpha(0.55 * lit) })
-            .child(icon(ico, 11.5, if active { ACCENT_INK } else { TEXT_SECONDARY.lerp(TEXT, lit) }))
+            .child(icon(ico, 11.0, if active { ACCENT_INK } else { TEXT_SECONDARY.lerp(TEXT, lit) }))
     };
     let view_switcher = row()
         .h(28.0)
         .no_shrink()
         .pad(3.0, 3.0, 3.0, 3.0)
-        .gap(2.0)
+        .gap(1.0)
         .radius(14.0)
         .align_center()
         .bg(Color::WHITE.with_alpha(0.05))
@@ -1192,9 +1238,7 @@ pub fn view<'a>(
         .child(view_seg(ui, view_comfort_id, "list", ViewMode::Comfort))
         .child(view_seg(ui, view_compact_id, "swap", ViewMode::Compact))
         .child(view_seg(ui, view_masonry_id, "grid", ViewMode::Masonry))
-        .child(view_seg(ui, view_pinterest_id, "sparkles", ViewMode::Pinterest))
-        .child(view_seg(ui, view_albums_id, "album", ViewMode::Albums))
-        .child(view_seg(ui, view_artists_id, "artist", ViewMode::Artists));
+        .child(view_seg(ui, view_pinterest_id, "sparkles", ViewMode::Pinterest));
 
     let dir_lit = hover(ui, dir_toggle_id);
     let right_controls = row()
@@ -1391,7 +1435,7 @@ pub fn view<'a>(
         .map(|r| r.h)
         .filter(|&h| h > 80.0)
         .unwrap_or(fallback_h);
-    let scroll_list = if matches!(state.view_mode, ViewMode::Albums | ViewMode::Artists) {
+    let scroll_list = if matches!(state.content_tab, ContentTab::Albums | ContentTab::Artists) {
         build_grouped_scroll(
             ui,
             covers,
@@ -1400,10 +1444,13 @@ pub fn view<'a>(
             &visible_indices,
             &query,
             state.filter,
-            state.view_mode == ViewMode::Artists,
+            state.content_tab == ContentTab::Artists,
+            state.view_mode,
+            state.horizontal_grid,
             snap,
             list_id,
             right_inner_w,
+            right_inner_h,
             &mut action,
         )
     } else if state.view_mode.is_grid() {
@@ -1599,8 +1646,9 @@ fn build_more_like_card<'a>(
         let mut shelf = row()
             .scroll_x(id("pl-mlt-scroll"))
             .w_full()
+            .min_w(0.0)
             .gap(10.0)
-            .pad(0.0, 2.0, 4.0, 2.0)
+            .pad(0.0, 4.0, 4.0, 4.0)
             .align_start();
         for (i, pl) in others.iter().enumerate() {
             let cid = id_at("pl-mlt-pl", i);
@@ -2611,6 +2659,59 @@ fn build_cover<'a>(
 
 // unified Masonry (captioned) + Pinterest (frameless listen-time-sized) grid with Vertical & Horizontal scroll support
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn build_cd_thumb<'a>(d: f32, artwork: El<'a>) -> El<'a> {
+    let outer_r = d * 0.5;
+    let ring_d = (d * 0.29).max(10.0);
+    let inner_ring_d = (ring_d * 0.72).max(7.0);
+    let hole_d = (d * 0.135).max(4.5);
+
+    div()
+        .size(d, d)
+        .no_shrink()
+        .radius(outer_r)
+        .clip()
+        .bg(Color::hex(0x18181f))
+        .stroke(1.5, Color::WHITE.with_alpha(0.22))
+        .child(
+            div()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .child(artwork),
+        )
+        // subtle glossy polycarbonate sheen across the upper rim
+        .child(
+            div()
+                .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(outer_r)
+                .stroke(1.0, Color::WHITE.with_alpha(0.14)),
+        )
+        // translucent silver stacking ring
+        .child(
+            div()
+                .absolute(Some((d - ring_d) * 0.5), None, None, Some((d - ring_d) * 0.5))
+                .size(ring_d, ring_d)
+                .radius(ring_d * 0.5)
+                .bg(Color::WHITE.with_alpha(0.26))
+                .stroke(1.0, Color::WHITE.with_alpha(0.35))
+                .center()
+                .child(
+                    div()
+                        .size(inner_ring_d, inner_ring_d)
+                        .radius(inner_ring_d * 0.5)
+                        .bg(Color::hex(0xcfd3dc).with_alpha(0.45))
+                        .stroke(1.0, Color::BLACK.with_alpha(0.28))
+                        .center()
+                        // center spindle hole
+                        .child(
+                            div()
+                                .size(hole_d, hole_d)
+                                .radius(hole_d * 0.5)
+                                .bg(Color::hex(0x121216))
+                                .stroke(1.0, Color::WHITE.with_alpha(0.28)),
+                        ),
+                ),
+        )
+}
+
 fn build_grouped_scroll<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
@@ -2620,12 +2721,19 @@ fn build_grouped_scroll<'a>(
     query: &str,
     filter: usize,
     by_artist: bool,
+    view_mode: ViewMode,
+    horizontal: bool,
     snap: Option<&LibrarySnapshot>,
     list_id: Id,
     inner_w: f32,
+    viewport_h: f32,
     action: &mut Action,
 ) -> El<'a> {
-    let scroll = col().scroll_y(list_id).w_full().grow(1.0).min_h(0.0).pad(14.0, 14.0, 22.0, 14.0).gap(12.0);
+    let scroll = if view_mode.is_grid() && horizontal {
+        col().w_full().grow(1.0).min_h(0.0).pad(12.0, 0.0, 12.0, 0.0)
+    } else {
+        col().scroll_y(list_id).w_full().grow(1.0).min_h(0.0).pad(14.0, 14.0, 22.0, 14.0).gap(if view_mode == ViewMode::Compact { 4.0 } else { 8.0 })
+    };
     if loaded.is_none() {
         return scroll.child(
             row()
@@ -2669,10 +2777,13 @@ fn build_grouped_scroll<'a>(
     }
 
     struct Group {
+        id: String,
         title: String,
         subtitle: String,
+        lead_song: String,
         cover: Option<String>,
         plays: usize,
+        listen_ms: i64,
         songs: Vec<SongItem>,
     }
 
@@ -2680,59 +2791,81 @@ fn build_grouped_scroll<'a>(
     let mut map: std::collections::HashMap<String, Group> = std::collections::HashMap::new();
     for &idx in visible_indices {
         let song = &all_songs[idx];
-        let plays = snap.and_then(|s| s.song_stats.get(&song.id)).map_or(0, |st| st.plays);
+        let (plays, listen_ms) = snap
+            .and_then(|s| s.song_stats.get(&song.id))
+            .map_or((0, 0), |st| (st.plays, st.play_time_ms));
         if by_artist {
             let mut seen_song_artists = HashSet::new();
-            let names: Vec<String> = if song.artists.is_empty() {
-                vec!["Unknown artist".to_string()]
+            let refs: Vec<(String, String)> = if song.artists.is_empty() {
+                vec![(String::new(), "Unknown artist".to_string())]
             } else {
                 song.artists
                     .iter()
-                    .map(|a| a.name.trim().to_string())
-                    .filter(|n| !n.is_empty() && seen_song_artists.insert(n.to_lowercase()))
+                    .filter_map(|a| {
+                        let name = a.name.trim().to_string();
+                        if !name.is_empty() && seen_song_artists.insert(name.to_lowercase()) {
+                            Some((a.id.clone().unwrap_or_default(), name))
+                        } else {
+                            None
+                        }
+                    })
                     .collect()
             };
-            for name in names {
+            for (aid, name) in refs {
                 let key = name.to_lowercase();
                 let entry = map.entry(key.clone()).or_insert_with(|| {
                     order.push(key);
                     Group {
+                        id: aid.clone(),
                         title: name,
                         subtitle: String::new(),
+                        lead_song: song.title.clone(),
                         cover: (!song.thumbnail.is_empty()).then(|| song.thumbnail.clone()),
                         plays: 0,
+                        listen_ms: 0,
                         songs: Vec::new(),
                     }
                 });
+                if entry.id.trim().is_empty() && !aid.trim().is_empty() {
+                    entry.id = aid;
+                }
                 entry.plays += plays;
+                entry.listen_ms += listen_ms;
                 if entry.cover.is_none() && !song.thumbnail.is_empty() {
                     entry.cover = Some(song.thumbnail.clone());
                 }
                 entry.songs.push(song.clone());
             }
         } else {
-            let (key, title) = match song.album.as_ref() {
+            let (key, alb_id, title) = match song.album.as_ref() {
                 Some(alb) if !alb.name.trim().is_empty() => {
                     let k = if !alb.id.trim().is_empty() {
                         format!("id:{}", alb.id.trim())
                     } else {
                         format!("n:{}", alb.name.trim().to_lowercase())
                     };
-                    (k, alb.name.trim().to_string())
+                    (k, alb.id.trim().to_string(), alb.name.trim().to_string())
                 }
-                _ => ("_singles_".to_string(), "Singles / Unknown album".to_string()),
+                _ => ("_singles_".to_string(), String::new(), "Singles / Unknown album".to_string()),
             };
             let entry = map.entry(key.clone()).or_insert_with(|| {
                 order.push(key);
                 Group {
+                    id: alb_id.clone(),
                     title,
                     subtitle: clean_artist_names(song),
+                    lead_song: song.title.clone(),
                     cover: (!song.thumbnail.is_empty()).then(|| song.thumbnail.clone()),
                     plays: 0,
+                    listen_ms: 0,
                     songs: Vec::new(),
                 }
             });
+            if entry.id.trim().is_empty() && !alb_id.trim().is_empty() {
+                entry.id = alb_id;
+            }
             entry.plays += plays;
+            entry.listen_ms += listen_ms;
             if entry.cover.is_none() && !song.thumbnail.is_empty() {
                 entry.cover = Some(song.thumbnail.clone());
             }
@@ -2741,95 +2874,291 @@ fn build_grouped_scroll<'a>(
     }
 
     let mut groups: Vec<Group> = order.into_iter().filter_map(|k| map.remove(&k)).collect();
-    groups.sort_by(|a, b| b.songs.len().cmp(&a.songs.len()).then_with(|| b.plays.cmp(&a.plays)).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    groups.sort_by(|a, b| {
+        b.listen_ms
+            .cmp(&a.listen_ms)
+            .then_with(|| b.plays.cmp(&a.plays))
+            .then_with(|| b.songs.len().cmp(&a.songs.len()))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
 
-    let gap = 12.0;
-    let cols = if inner_w >= 1100.0 {
+    let handle_group_click = |ui: &Ui, cid: Id, play_badge_id: Id, g: &Group, action: &mut Action| {
+        if ui.clicked(play_badge_id) && !g.songs.is_empty() {
+            *action = Action::Play(g.songs.clone(), 0);
+        } else if ui.clicked(cid) {
+            if by_artist {
+                if !g.title.eq_ignore_ascii_case("Unknown artist") {
+                    *action = Action::OpenArtist(g.id.clone(), g.title.clone());
+                }
+            } else if !g.title.eq_ignore_ascii_case("Singles / Unknown album") {
+                let aid = if g.id.trim().is_empty() {
+                    let lead = g.subtitle.split(',').next().unwrap_or("").trim();
+                    format!("lookup:{}|{lead}|{}", g.title.trim(), g.lead_song.trim())
+                } else {
+                    g.id.clone()
+                };
+                *action = Action::OpenAlbum(Opened {
+                    id: CollectionId::Album(aid),
+                    title: g.title.clone(),
+                    cover: g.cover.clone(),
+                });
+            }
+        }
+    };
+
+    // 1. Comfort / Compact list rows for Albums & Artists
+    if !view_mode.is_grid() {
+        let compact = view_mode == ViewMode::Compact;
+        let art_sz = if compact { 36.0 } else { 52.0 };
+        let row_h = if compact { 46.0 } else { 66.0 };
+        let mut out = scroll;
+        for (idx, g) in groups.iter().enumerate() {
+            let cid = id_at(if by_artist { "pl-grp-artist" } else { "pl-grp-album" }, idx);
+            let play_badge_id = id_at(if by_artist { "pl-grp-artist-play" } else { "pl-grp-album-play" }, idx);
+            let lit = hover(ui, cid);
+            handle_group_click(ui, cid, play_badge_id, g, action);
+            let art = if by_artist {
+                let art_r = art_sz * 0.5;
+                match g.cover.as_deref().and_then(|u| covers.get(u, art_sz, art_sz)) {
+                    Some(img) => image(img).size(art_sz, art_sz).radius(art_r).no_shrink(),
+                    None => row()
+                        .size(art_sz, art_sz)
+                        .radius(art_r)
+                        .no_shrink()
+                        .center()
+                        .bg(Color::WHITE.with_alpha(0.06))
+                        .child(icon("artist", if compact { 14.0 } else { 20.0 }, TEXT_TERTIARY)),
+                }
+            } else {
+                let inner_art = match g.cover.as_deref().and_then(|u| covers.get(u, art_sz, art_sz)) {
+                    Some(img) => image(img).size(art_sz, art_sz),
+                    None => row().size(art_sz, art_sz).center().bg(Color::WHITE.with_alpha(0.05)).child(icon("album", 14.0, TEXT_TERTIARY)),
+                };
+                build_cd_thumb(art_sz, inner_art)
+            };
+            let count_lbl = if g.songs.len() == 1 { "1 track".to_string() } else { format!("{} tracks", g.songs.len()) };
+            let meta_line = if by_artist {
+                if g.plays > 0 { format!("{} plays", g.plays) } else { "Artist".to_string() }
+            } else if g.subtitle.is_empty() {
+                "Album".to_string()
+            } else {
+                g.subtitle.clone()
+            };
+            out = out.child(
+                row()
+                    .id(cid)
+                    .w_full()
+                    .h(row_h)
+                    .no_shrink()
+                    .px(10.0)
+                    .gap(12.0)
+                    .radius(12.0)
+                    .align_center()
+                    .bg(Color::WHITE.with_alpha(0.025 + 0.055 * lit))
+                    .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.28 * lit) } else { Color::TRANSPARENT })
+                    .child(art)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(text(g.title.clone(), bold(if compact { 12.5 } else { 14.0 }, TEXT).lines(1)))
+                            .child(text(meta_line, font(if compact { 11.0 } else { 12.0 }, TEXT_SECONDARY).lines(1))),
+                    )
+                    .child(text(count_lbl, font(11.5, TEXT_TERTIARY)).no_shrink())
+                    .child_if(lit > 0.08, || {
+                        row()
+                            .id(play_badge_id)
+                            .size(28.0, 28.0)
+                            .no_shrink()
+                            .radius(14.0)
+                            .center()
+                            .bg(ACCENT)
+                            .child(icon("play", 11.0, ACCENT_INK))
+                    }),
+            );
+        }
+        return out;
+    }
+
+    // 2. Masonry / Pinterest (vertical or 3-row horizontal) for Albums & Artists
+    let pinterest = view_mode == ViewMode::Pinterest;
+    let gap = 14.0;
+    let max_listen_ms = groups.iter().map(|g| g.listen_ms).max().unwrap_or(0);
+    let cols = if inner_w >= 1120.0 {
         5
-    } else if inner_w >= 840.0 {
+    } else if inner_w >= 860.0 {
         4
     } else if inner_w >= 580.0 {
         3
-    } else if inner_w >= 340.0 {
+    } else if inner_w >= 320.0 {
         2
     } else {
         1
     };
-    let card_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).floor().max(110.0);
-    let art_size = (card_w - 16.0).max(76.0);
+    let col_w = ((inner_w - gap * (cols - 1) as f32) / cols as f32).floor().max(64.0);
+    let rows_count = 3;
+    let row_h = ((viewport_h - gap * (rows_count - 1) as f32) / rows_count as f32).floor().max(84.0);
+    let tracks_count = if horizontal { rows_count } else { cols };
+    let mut track_lens = vec![0.0f32; tracks_count];
+    let mut track_items: Vec<Vec<(usize, f32, f32)>> = vec![Vec::new(); tracks_count];
 
-    let mut grid = col().w_full().gap(gap);
-    for (row_i, chunk) in groups.chunks(cols).enumerate() {
-        let mut r = row().w_full().gap(gap).align_start();
-        for (col_i, g) in chunk.iter().enumerate() {
-            let idx = row_i * cols + col_i;
+    for (idx, g) in groups.iter().enumerate() {
+        let listen_norm = if max_listen_ms > 0 {
+            (g.listen_ms as f32 / max_listen_ms as f32).sqrt().clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (item_w, art_h, metric) = if horizontal {
+            // both circular artists and CD albums are crisp 1:1 discs sized by listening time
+            let max_d = if pinterest { row_h.max(88.0) } else { (row_h - 42.0).max(74.0) };
+            let d = (max_d * (0.68 + 0.32 * listen_norm)).round().max(68.0);
+            (d, d, d + gap)
+        } else {
+            // circular artists and CD albums in vertical Masonry/Pinterest sized by listening time
+            let d = (col_w * (0.68 + 0.32 * listen_norm)).round().max(72.0);
+            let extra = if pinterest { 0.0 } else { 44.0 };
+            (d, d, d + extra + gap)
+        };
+        let best = track_lens
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        track_items[best].push((idx, item_w, art_h));
+        track_lens[best] += metric;
+    }
+
+    let mut built_tracks: Vec<El<'a>> = Vec::with_capacity(tracks_count);
+    for items in track_items {
+        let mut tr = if horizontal {
+            row().h(row_h).no_shrink().gap(gap).align_start()
+        } else {
+            col().w(col_w).no_shrink().gap(gap)
+        };
+        for (idx, item_w, art_h) in items {
+            let g = &groups[idx];
             let cid = id_at(if by_artist { "pl-grp-artist" } else { "pl-grp-album" }, idx);
+            let play_badge_id = id_at(if by_artist { "pl-grp-artist-play" } else { "pl-grp-album-play" }, idx);
             let lit = hover(ui, cid);
             let press = bounce(ui, cid, 1.0, 0.97);
-            if ui.clicked(cid) && !g.songs.is_empty() {
-                *action = Action::Play(g.songs.clone(), 0);
-            }
-            let art_radius = if by_artist { art_size * 0.5 } else { 10.0 };
-            let art = match g.cover.as_deref().and_then(|u| covers.get(u, art_size, art_size)) {
-                Some(img) => image(img).size(art_size, art_size).radius(art_radius).no_shrink(),
-                None => row()
-                    .size(art_size, art_size)
-                    .radius(art_radius)
-                    .no_shrink()
-                    .center()
-                    .bg(Color::WHITE.with_alpha(0.06))
-                    .child(icon(if by_artist { "artist" } else { "album" }, 26.0, TEXT_TERTIARY)),
+            handle_group_click(ui, cid, play_badge_id, g, action);
+
+            let art_r = item_w.min(art_h) * 0.5;
+            let art_el = if by_artist {
+                match g.cover.as_deref().and_then(|u| covers.get(u, item_w, art_h)) {
+                    Some(img) => image(img).size(item_w, art_h).radius(art_r).no_shrink(),
+                    None => row()
+                        .size(item_w, art_h)
+                        .radius(art_r)
+                        .no_shrink()
+                        .center()
+                        .bg(Color::WHITE.with_alpha(0.06))
+                        .child(icon("artist", 26.0, TEXT_TERTIARY)),
+                }
+            } else {
+                let d = item_w.min(art_h);
+                let inner_art = match g.cover.as_deref().and_then(|u| covers.get(u, d, d)) {
+                    Some(img) => image(img).size(d, d),
+                    None => row().size(d, d).center().bg(Color::WHITE.with_alpha(0.05)).child(icon("album", 26.0, TEXT_TERTIARY)),
+                };
+                build_cd_thumb(d, inner_art)
             };
             let count_lbl = if g.songs.len() == 1 { "1 track".to_string() } else { format!("{} tracks", g.songs.len()) };
             let meta_line = if by_artist {
-                if g.plays > 0 { format!("{count_lbl} · {} plays", g.plays) } else { count_lbl }
+                if g.plays > 0 { format!("{count_lbl} · {} plays", g.plays) } else { count_lbl.clone() }
             } else if g.subtitle.is_empty() {
-                count_lbl
+                count_lbl.clone()
             } else {
                 format!("{} · {count_lbl}", g.subtitle)
             };
-            r = r.child(
+
+            let art_box = div()
+                .size(item_w, art_h)
+                .no_shrink()
+                .radius(art_r)
+                .clip()
+                .child(art_el)
+                .child_if(!pinterest && lit > 0.08, || {
+                    row()
+                        .id(play_badge_id)
+                        .absolute(
+                            if by_artist { Some((art_h - 36.0) * 0.5) } else { None },
+                            if by_artist { None } else { Some(10.0) },
+                            if by_artist { None } else { Some(10.0) },
+                            if by_artist { Some((item_w - 36.0) * 0.5) } else { None },
+                        )
+                        .size(if by_artist { 36.0 } else { 30.0 }, if by_artist { 36.0 } else { 30.0 })
+                        .radius(if by_artist { 18.0 } else { 15.0 })
+                        .center()
+                        .bg(ACCENT.with_alpha(lit.clamp(0.0, 1.0)))
+                        .child(icon("play", if by_artist { 14.0 } else { 12.0 }, ACCENT_INK))
+                })
+                .child_if(pinterest && lit > 0.05, || {
+                    let hpad = (item_w * 0.12).clamp(12.0, 26.0);
+                    col()
+                        .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .center()
+                        .gap(6.0)
+                        .pad(12.0, hpad, 12.0, hpad)
+                        .bg(Color::BLACK.with_alpha(0.68 * lit))
+                        .child(
+                            row()
+                                .id(play_badge_id)
+                                .size(38.0, 38.0)
+                                .no_shrink()
+                                .radius(19.0)
+                                .center()
+                                .bg(ACCENT.with_alpha(lit.clamp(0.0, 1.0)))
+                                .child(icon("play", 14.0, ACCENT_INK)),
+                        )
+                        .child(
+                            text(g.title.clone(), bold(13.5, Color::WHITE.with_alpha(lit.clamp(0.0, 1.0))).lines(2))
+                                .align_center(),
+                        )
+                        .child(
+                            text(meta_line.clone(), font(11.0, Color::WHITE.with_alpha(0.88 * lit.clamp(0.0, 1.0))).lines(1))
+                                .align_center(),
+                        )
+                });
+
+            let card = if pinterest {
+                art_box.id(cid).scale(press)
+            } else {
                 col()
                     .id(cid)
-                    .w(card_w)
+                    .w(item_w)
                     .no_shrink()
-                    .pad(8.0, 8.0, 10.0, 8.0)
-                    .gap(7.0)
-                    .radius(14.0)
-                    .bg(Color::WHITE.with_alpha(0.03 + 0.055 * lit))
-                    .stroke(1.0, if lit > 0.05 { ACCENT.with_alpha(0.32 * lit) } else { BORDER_SUBTLE })
+                    .gap(6.0)
                     .scale(press)
-                    .align_center()
-                    .child(
-                        div()
-                            .size(art_size, art_size)
-                            .no_shrink()
-                            .radius(art_radius)
-                            .clip()
-                            .child(art)
-                            .child_if(lit > 0.08, || {
-                                row()
-                                    .absolute(None, Some(8.0), Some(8.0), None)
-                                    .size(30.0, 30.0)
-                                    .radius(15.0)
-                                    .center()
-                                    .bg(ACCENT.with_alpha(lit.clamp(0.0, 1.0)))
-                                    .child(icon("play", 12.0, ACCENT_INK))
-                            }),
-                    )
+                    .child(art_box)
                     .child(
                         col()
                             .w_full()
-                            .gap(2.0)
-                            .align_center()
-                            .child(text(g.title.clone(), bold(12.5, TEXT).lines(1)).align_center())
-                            .child(text(meta_line, font(10.5, TEXT_SECONDARY).lines(1)).align_center()),
-                    ),
-            );
+                            .gap(1.0)
+                            .child(text(g.title.clone(), bold(12.0, TEXT).lines(1)))
+                            .child(text(meta_line, font(10.5, TEXT_SECONDARY).lines(1))),
+                    )
+            };
+            tr = tr.child(card);
         }
-        grid = grid.child(r);
+        built_tracks.push(tr);
     }
-    scroll.child(grid)
+
+    if horizontal {
+        let mut shelf = col().scroll_x(list_id).w_full().grow(1.0).min_h(0.0).gap(gap).pad(0.0, 14.0, 0.0, 14.0);
+        for tr in built_tracks {
+            shelf = shelf.child(tr);
+        }
+        scroll.child(shelf)
+    } else {
+        let mut grid = row().w_full().gap(gap).align_start();
+        for tr in built_tracks {
+            grid = grid.child(tr);
+        }
+        scroll.child(grid)
+    }
 }
 
 fn build_masonry_scroll<'a>(

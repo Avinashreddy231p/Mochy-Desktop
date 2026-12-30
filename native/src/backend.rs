@@ -154,6 +154,7 @@ pub enum Reply {
     MoodCovers { browse_id: String, params: Option<String>, covers: Vec<String> },
     Artist { id: String, result: Result<ArtistData, String> },
     ArtistEditorial { id: String, apple: Option<crate::canvas::ArtistEditorial> },
+    ArtistAvatars(Vec<(String, String)>),
     Profiles(ProfileNews),
     Modules(Vec<Module>),
     ModuleCatalog(Result<Vec<modules::CatalogEntry>, String>),
@@ -390,6 +391,7 @@ enum Request {
     MoodCovers { browse_id: String, params: Option<String> },
     Artist(String),
     ArtistEditorial { id: String, name: String },
+    ArtistAvatars(Vec<(Option<String>, String)>),
     Profile(ProfileEdit),
     Modules,
     ModuleCatalog,
@@ -1842,6 +1844,10 @@ impl Backend {
                                     let apple = crate::canvas::lookup_artist_editorial(&innertube.http, &name).await;
                                     apple.map(|a| Reply::ArtistEditorial { id, apple: Some(a) })
                                 }
+                                Request::ArtistAvatars(artists) => {
+                                    let found = mochy_core::song_about::resolve_artist_avatars(&innertube, &artists).await;
+                                    (!found.is_empty()).then_some(Reply::ArtistAvatars(found))
+                                }
                                 Request::ArtistClip { id, url, high_quality } => {
                                     let tier = if high_quality { "hq" } else { "lq" };
                                     let side = if high_quality { 1080 } else { 540 };
@@ -2535,6 +2541,12 @@ impl Backend {
 
     pub fn artist_editorial(&self, id: &str, name: &str) {
         let _ = self.requests.send(Request::ArtistEditorial { id: id.to_string(), name: name.to_string() });
+    }
+
+    pub fn artist_avatars(&self, artists: Vec<(Option<String>, String)>) {
+        if !artists.is_empty() {
+            let _ = self.requests.send(Request::ArtistAvatars(artists));
+        }
     }
 
     pub fn artist_clip(&self, id: &str, url: &str, high_quality: bool) {
