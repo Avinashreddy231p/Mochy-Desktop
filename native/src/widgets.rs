@@ -262,6 +262,41 @@ pub fn look_field<'a>(ui: &mut Ui, class: &'static str, placeholder: &'a str) ->
     }
 }
 
+pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static str], active: usize) -> El<'a> {
+    let mut strip = row()
+        .self_start()
+        .wrap()
+        .p(4.0)
+        .gap(4.0)
+        .radius(999.0)
+        .bg(Color::hex(0x151518))
+        .stroke(1.0, *crate::theme::BORDER_SUBTLE);
+    for (i, label) in labels.iter().enumerate() {
+        let me = id_at(prefix, i);
+        let on = i == active;
+        let lit = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.97);
+        let bg = if on {
+            *crate::theme::PILL_ACTIVE
+        } else {
+            crate::theme::SURFACE_HOVER.with_alpha(lit)
+        };
+        strip = strip.child(
+            row()
+                .id(me)
+                .h(30.0)
+                .px(14.0)
+                .radius(999.0)
+                .center()
+                .no_shrink()
+                .bg(bg)
+                .scale(press)
+                .child(text(*label, crate::theme::bold(13.0, if on { *TEXT } else { *crate::theme::TEXT_SECONDARY }))),
+        );
+    }
+    strip
+}
+
 // a pill button plus an optional overlay dropdown menu (returned separately so callers render it above all page content)
 pub fn sort_dropdown<'a>(
     ui: &mut Ui,

@@ -254,6 +254,7 @@ pub struct Shell {
     mirror_sig: u64,
     home: Home,
     library: LibraryPage,
+    downloads_ui: crate::pages::downloads::DownloadsUi,
     pub(crate) local: LocalPage,
     pub(crate) stats: StatsPage,
     pub(crate) search: SearchPage,
@@ -443,6 +444,7 @@ impl Shell {
             mirror_sig: 0,
             home: Home::new(gpu, renderer)?,
             library: LibraryPage::new(),
+            downloads_ui: crate::pages::downloads::DownloadsUi::default(),
             local: LocalPage::new(),
             stats: StatsPage::default(),
             search: SearchPage::default(),
@@ -1832,9 +1834,12 @@ impl Shell {
         true
     }
 
-    fn handle_downloads_action(&mut self, action: crate::pages::downloads::Action, _pointer: Option<(f32, f32)>) {
+    fn handle_downloads_action(&mut self, action: crate::pages::downloads::Action, pointer: Option<(f32, f32)>) {
         use crate::pages::downloads::Action;
         match action {
+            Action::Menu(song) => {
+                sheet::open_item(self, mochy_core::youtube::models::YTItem::Song(song), id("pointer-menu"), pointer);
+            }
             Action::Play(songs, index) => {
                 if self.steer.is_some() {
                     self.backend.link_remote_stop();
@@ -1845,8 +1850,38 @@ impl Shell {
                 }
                 self.play_list_local(songs, index);
             }
+            Action::Shuffle(songs) => {
+                if self.steer.is_some() {
+                    self.backend.link_remote_stop();
+                    if let Some(state) = &mut self.link_state {
+                        state.remote = None;
+                    }
+                    steer::follow(self);
+                }
+                self.set_shuffle(true);
+                self.play_list_local(songs, 0);
+            }
             Action::Remove { id, cancel } => self.backend.remove_download(id, cancel),
             Action::Retry(song) => self.backend.download_song(song, settings_prefs::high_quality_stream(&self.settings)),
+            Action::RetryAllFailed(songs) => {
+                let hq = settings_prefs::high_quality_stream(&self.settings);
+                for song in songs {
+                    self.backend.download_song(song, hq);
+                }
+                self.toast("Retrying failed downloads…".into());
+            }
+            Action::ClearFailed(ids) => {
+                for id in ids {
+                    self.backend.remove_download(id, false);
+                }
+                self.toast("Cleared failed downloads.".into());
+            }
+            Action::CancelAll(ids) => {
+                for id in ids {
+                    self.backend.remove_download(id, true);
+                }
+                self.toast("Cancelled active downloads.".into());
+            }
             Action::RetryPlaylist(playlist) => self.backend.download_playlist(playlist, None, settings_prefs::high_quality_stream(&self.settings)),
             Action::RetryLyrics(id) => {
                 self.backend.retry_download_lyrics(id);
@@ -1858,6 +1893,12 @@ impl Shell {
             }
             Action::ImportLyrics(song) => self.backend.import_lyrics(song),
             Action::Ungroup(id) => self.backend.ungroup_download(id),
+            Action::DeletePlaylist(id) => self.backend.delete_download_playlist(id),
+            Action::OpenFolder(song_id) => self.backend.open_downloads_folder(song_id),
+            Action::OpenSettings => {
+                self.settings_ui.category = settings_prefs::Category::Storage;
+                self.settings_ui.open = true;
+            }
         }
     }
 
@@ -2267,18 +2308,33 @@ impl Shell {
             }
             Tab::Library => {
                 let mut covers = Covers::new(&mut self.images, &self.backend, scale);
-                let (view, action) = self.library.view(ui, &mut covers, &frame);
+                let auto_show = settings_prefs::auto_show_device_playlists(&self.settings);
+                let dl_entries = self.backend.downloads.rows();
+                let dl_playlists = self.backend.downloads.playlists();
+                let (view, action, dl_action) = self.library.view(ui, &mut covers, &frame, auto_show, &mut self.downloads_ui, &dl_entries, &dl_playlists);
                 ui.render(scene, text, view, main);
                 let picks = covers.take();
                 match action {
                     LibraryAction::Play(songs, i) => self.play_list(songs, i),
+                    LibraryAction::Shuffle(songs) => {
+                        self.set_shuffle(true);
+                        self.play_list(songs, 0);
+                    }
+                    LibraryAction::Unlike(song) => {
+                        self.backend.toggle_like(song);
+                        self.toast("Removed from Liked songs.".into());
+                    }
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
+                    LibraryAction::ImportPlaylist => self.backend.import_playlist(),
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);
                         }
                     }
+                }
+                if let Some(act) = dl_action {
+                    self.handle_downloads_action(act, ui.input.pointer);
                 }
                 self.follow(picks, ui, clicked_rect);
             }
@@ -2323,7 +2379,8 @@ impl Shell {
                 let entries = self.backend.downloads.rows();
                 let playlists = self.backend.downloads.playlists();
                 let mut covers = Covers::new(&mut self.images, &self.backend, scene.scale());
-                let (view, action) = crate::pages::downloads::view(ui, &mut covers, &entries, &playlists, &frame);
+                let song_stats = self.library.snapshot().map(|s| &s.song_stats);
+                let (view, action) = crate::pages::downloads::view(&mut self.downloads_ui, ui, &mut covers, &entries, &playlists, song_stats, frame.content_x, frame.gutter, (main.w, main.h));
                 ui.render(scene, text, view, main);
                 if let Some(act) = action {
                     self.handle_downloads_action(act, ui.input.pointer);
