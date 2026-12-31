@@ -4629,42 +4629,101 @@ async fn download_linked_video(
             return None;
         }
     };
-    let mut req = innertube.http.get(&info.url);
-    for (k, v) in &info.headers {
-        req = req.header(k, v);
-    }
-    let Ok(mut resp) = req.send().await.and_then(|r| r.error_for_status()) else {
-        let _ = std::fs::remove_file(&tmp_path);
-        downloads.video_failed(&song.id, generation, "Video download failed.".into());
-        wake();
-        return None;
-    };
-    let total = info.content_length.or_else(|| resp.content_length());
+    let total = info.content_length;
     let mut bytes = 0u64;
     let mut last_tick = std::time::Instant::now();
     use std::io::Write;
-    loop {
-        match resp.chunk().await {
-            Ok(Some(chunk)) => {
+    const CHUNK_SIZE: u64 = 4 * 1024 * 1024;
+
+    if let Some(expected_total) = total.filter(|&t| t > 0) {
+        while bytes < expected_total {
+            let end = (bytes + CHUNK_SIZE - 1).min(expected_total - 1);
+            let range_hdr = format!("bytes={bytes}-{end}");
+            let mut resp_opt = None;
+            for _attempt in 0..3 {
+                let mut req = innertube.http.get(&info.url).header("Range", &range_hdr);
+                for (k, v) in &info.headers {
+                    req = req.header(k, v);
+                }
+                if let Ok(r) = req.send().await.and_then(|r| r.error_for_status()) {
+                    resp_opt = Some(r);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            let Some(mut resp) = resp_opt else {
+                let _ = std::fs::remove_file(&tmp_path);
+                downloads.video_failed(&song.id, generation, "Video download failed.".into());
+                wake();
+                return None;
+            };
+            let mut chunk_bytes = 0u64;
+            while let Ok(Some(chunk)) = resp.chunk().await {
                 if file.write_all(&chunk).is_err() {
                     let _ = std::fs::remove_file(&tmp_path);
                     downloads.video_failed(&song.id, generation, "Couldn't write video file.".into());
                     wake();
                     return None;
                 }
+                chunk_bytes += chunk.len() as u64;
                 bytes += chunk.len() as u64;
                 if last_tick.elapsed() >= std::time::Duration::from_millis(150) {
-                    downloads.video_progress(&song.id, generation, bytes, total, height);
+                    downloads.video_progress(&song.id, generation, bytes, Some(expected_total), height);
                     wake();
                     last_tick = std::time::Instant::now();
                 }
             }
-            Ok(None) => break,
-            Err(_) => {
+            if chunk_bytes == 0 {
                 let _ = std::fs::remove_file(&tmp_path);
-                downloads.video_failed(&song.id, generation, "Video stream interrupted.".into());
+                downloads.video_failed(&song.id, generation, "Video stream interrupted before completion.".into());
                 wake();
                 return None;
+            }
+        }
+        if bytes < expected_total {
+            let _ = std::fs::remove_file(&tmp_path);
+            downloads.video_failed(&song.id, generation, "Video stream interrupted before completion.".into());
+            wake();
+            return None;
+        }
+    } else {
+        let mut req = innertube.http.get(&info.url);
+        for (k, v) in &info.headers {
+            req = req.header(k, v);
+        }
+        let Ok(mut resp) = req.send().await.and_then(|r| r.error_for_status()) else {
+            let _ = std::fs::remove_file(&tmp_path);
+            downloads.video_failed(&song.id, generation, "Video download failed.".into());
+            wake();
+            return None;
+        };
+        let mut stream_total = resp.content_length();
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if file.write_all(&chunk).is_err() {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        downloads.video_failed(&song.id, generation, "Couldn't write video file.".into());
+                        wake();
+                        return None;
+                    }
+                    bytes += chunk.len() as u64;
+                    if stream_total.is_none() {
+                        stream_total = resp.content_length();
+                    }
+                    if last_tick.elapsed() >= std::time::Duration::from_millis(150) {
+                        downloads.video_progress(&song.id, generation, bytes, stream_total, height);
+                        wake();
+                        last_tick = std::time::Instant::now();
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    downloads.video_failed(&song.id, generation, "Video stream interrupted.".into());
+                    wake();
+                    return None;
+                }
             }
         }
     }

@@ -45,6 +45,8 @@ pub(crate) struct SettingsUi {
     // on a phone the list of categories shows first and a tap opens one, and once settings cover the screen the page under them rests
     pub phone_page: bool,
     pub phone_covers: bool,
+    pub new_separator: String,
+    pub confirm_reset_app: bool,
 }
 
 impl Default for SettingsUi {
@@ -64,6 +66,8 @@ impl Default for SettingsUi {
             found: None,
             phone_page: false,
             phone_covers: false,
+            new_separator: String::new(),
+            confirm_reset_app: false,
         }
     }
 }
@@ -104,6 +108,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         shell.settings_ui.phone_page = false;
     }
     save_if_due(shell, ui);
+    settings_app::poll_removal(shell);
 
     let anim = animations_enabled(&shell.settings);
     let dur = if !anim {
@@ -366,12 +371,12 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, pad: (
         Category::NowPlaying => settings_player::render(shell, ui, dirty),
         Category::Behavior => settings_app::general(shell, ui, dirty),
         Category::Appearance => settings_look::render(shell, ui, dirty),
-        Category::Storage => settings_app::storage(shell, ui),
+        Category::Storage => settings_app::storage(shell, ui, dirty),
         Category::Devices => devices::render(shell, ui, dirty),
         Category::Integrations => settings_integrations::render(shell, ui, dirty),
         Category::Modules => super::settings_modules::render(shell, ui),
         Category::Profiles => super::profiles::settings_page(shell, ui),
-        Category::Local => settings_local::render(shell, ui),
+        Category::Local => settings_local::render(shell, ui, dirty),
         Category::Advanced => settings_app::advanced(shell, ui),
         Category::Import => render_import(shell, ui),
     };

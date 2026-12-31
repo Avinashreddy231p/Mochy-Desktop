@@ -962,6 +962,7 @@ impl Running {
         let text = gfx::TextSystem::new_fast(wake.clone());
         let mut renderer = gfx::Renderer::new(&gpu, &text);
         let mut shell = shell::Shell::new(&gpu, &mut renderer, wake.clone())?;
+        shell.graphics = gfx::Graphics::new(&gpu, &surface);
         shell.begin_launch(&gpu, &mut renderer, window.scale_factor() as f32, None);
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let shell = {

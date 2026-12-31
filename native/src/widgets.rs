@@ -22,6 +22,10 @@ pub fn hover(ui: &mut Ui, me: Id) -> f32 {
     ui.anim(sub(me, 2), if on { 1.0 } else { 0.0 }, HOVER, Curve::Ease)
 }
 
+pub fn picked(ui: &mut Ui, me: Id, on: bool) -> f32 {
+    ui.anim(sub(me, 3), if on { 1.0 } else { 0.0 }, HOVER, Curve::Ease)
+}
+
 // a round icon button, dim at rest and white under the pointer with a faint disc behind it
 pub fn icon_button<'a>(ui: &mut Ui, me: Id, name: &'static str, glyph: (f32, f32), size: f32, rest: f32) -> El<'a> {
     let h = hover(ui, me);

@@ -444,6 +444,8 @@ pub(crate) struct Engine {
     tree: TaffyTree<usize>,
     // where the phone's floating mini player and tabs begin, so a scroll view running under them can scroll its end clear
     pub foot: Option<f32>,
+    // scroll bars are off unless they're asked for in settings
+    pub bars: bool,
 }
 
 impl Default for Engine {
@@ -451,7 +453,7 @@ impl Default for Engine {
     fn default() -> Self {
         let mut tree = TaffyTree::new();
         tree.disable_rounding();
-        Self { tree, foot: None }
+        Self { tree, foot: None, bars: false }
     }
 }
 
@@ -590,8 +592,8 @@ impl Engine {
                 p.scene.pop_clip();
             }
         }
-        // a vertical scroll view that has somewhere to go shows a scrollbar along its right edge, on top of its content
-        if let (true, Some((id, Axis::Y))) = (draw_self && el.scrollbar && !visible.is_empty(), el.scroll) {
+        // with scroll bars on, a view that has somewhere to go shows one along its right edge, on top of its content
+        if let (true, Some((id, Axis::Y))) = (self.bars && draw_self && el.scrollbar && !visible.is_empty(), el.scroll) {
             if let Some(state) = scrolls.get_mut(&id) {
                 paint_scrollbar(p, hits, id, state, rect, visible, el.bar_clear);
             }

@@ -32,10 +32,18 @@ mod remote;
 pub(crate) mod hangul;
 pub(crate) mod romanize;
 pub(crate) mod settings;
+mod settings_app;
 #[cfg(target_os = "windows")]
 mod smtc_bridge;
 mod settings_integrations;
+mod settings_local;
+mod settings_look;
 mod settings_modules;
+mod settings_parts;
+mod settings_player;
+mod settings_quality;
+mod settings_search;
+mod settings_sound;
 mod module_theme;
 mod module_parts;
 mod module_hub;
@@ -237,6 +245,7 @@ pub struct Shell {
     pub(crate) yt_video_image: Option<crate::gfx::ImageId>,
     pub(crate) flow_video_url: Option<String>,
     pub(crate) flow_video_song_id: Option<String>,
+    pub(crate) graphics: crate::gfx::Graphics,
     pub(crate) yt_picker_open: bool,
     pub(crate) yt_quality_open: bool,
     pub(crate) yt_res_label: Option<(u32, u32)>,
@@ -439,6 +448,7 @@ impl Shell {
             yt_video_image: None,
             flow_video_url: None,
             flow_video_song_id: None,
+            graphics: crate::gfx::Graphics::default(),
             yt_picker_open: false,
             yt_quality_open: false,
             yt_res_label: None,
@@ -1617,6 +1627,7 @@ impl Shell {
     }
 
     pub fn frame(&mut self, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, time: f32) {
+        ui.show_scroll_bars(settings_prefs::scroll_bars(&self.settings));
         let m = Metrics::new(scene.width(), scene.height(), self.phone, self.insets);
         self.tick_playback(time);
         self.tick_clock(time);

@@ -978,7 +978,10 @@ impl Shell {
             }
             AlertAction::Skip => self.next(),
             AlertAction::InstallUpdate => self.install_update(),
-            AlertAction::Dismiss | AlertAction::UpdateLater => {}
+            AlertAction::Onboarding => self.window_request = Some(super::WindowRequest::Quit),
+            AlertAction::Uninstall => super::settings_app::start_removal(self),
+            AlertAction::ResetSettings => super::settings_app::reset(self),
+            AlertAction::Cancel | AlertAction::Dismiss | AlertAction::UpdateLater => {}
         }
     }
 }

@@ -175,8 +175,8 @@ fn saved<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.settings_ui.close(&shell.backend);
         shell.show_downloads();
     }
-    let (count, _) = shell.backend.downloads.peek();
-    let line = if count == 0 { "Nothing saved yet".to_string() } else { crate::pages::library::song_count(count) };
+    let count = shell.backend.downloads.rows().len();
+    let line = if count == 0 { "Nothing saved yet".to_string() } else if count == 1 { "1 song".to_string() } else { format!("{count} songs") };
     let card = row()
         .id(me)
         .w_full()

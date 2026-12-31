@@ -82,6 +82,16 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     entry("Show playback buttons in top bar", "tray panel gnome top bar pill buttons controls", Category::Behavior, "bh-topbar"),
     entry("Updates", "update version github release", Category::Behavior, "upd-check"),
     entry("Storage & backup", "cache export import json space", Category::Storage, ""),
+    entry("Downloads folder", "download save location path directory offline storage", Category::Storage, "st-dl-pick"),
+    entry("Include downloads in Local music", "download local library offline show songs", Category::Storage, "st-dl-include"),
+    entry("Save lyrics with downloads", "download lyrics offline lrc", Category::Storage, "st-dl-lyrics"),
+    entry("Save covers with downloads", "download artwork cover image offline", Category::Storage, "st-dl-covers"),
+    entry("Download video along with song", "video download mp4 offline 4k 1080p 720p 480p", Category::Storage, "st-dl-video"),
+    entry("Video download quality", "video quality 4k 2k 1080p 720p 480p resolution", Category::Storage, "st-dl-video"),
+    entry("Mini player & notch", "mini player notch floating bar opacity size karaoke ghost click-through", Category::Appearance, "ap-mini-size-strip"),
+    entry("Artist separators", "local offline split multiple artists delimiter comma semicolon slash feat ft", Category::Local, "loc-sep-input"),
+    entry("Show device playlists in Playlists", "mirror synced device playlists auto show library sidebar", Category::Devices, ""),
+    entry("Reset whole app", "factory reset erase wipe clear all data profiles start fresh", Category::Advanced, "adv-reset-app"),
     entry("Put every setting back", "reset default settings", Category::Advanced, "adv-reset"),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     entry("See the welcome screen again", "reset to onboarding setup restart", Category::Advanced, "adv-onboarding"),
@@ -153,7 +163,7 @@ impl Found {
 // brings the found row into the middle of the pane and fades its light out, over the page that was just drawn
 pub(super) fn glow(found: &mut Option<Found>, ui: &mut Ui, scene: &mut Scene, pane: Id, area: Rect) {
     let Some(one) = found else { return };
-    let Some(rect) = ui.rect_now(one.row) else { return };
+    let Some(rect) = ui.rect(one.row) else { return };
     let now = ui.time();
     let since = *one.since.get_or_insert_with(|| {
         let from = ui.scroll_offset(pane);

@@ -412,19 +412,29 @@ pub(crate) fn content<'a>(
                 if let Some(dur) = download.duration.filter(|&d| d > 0.0) {
                     meta_parts.push(format_duration(dur));
                 }
+                let mut video_bar: Option<f32> = None;
                 match &download.video_status {
                     crate::downloads::VideoStatus::Ready { bytes: vb, height, .. } => {
                         let res = if *height >= 2160 { "4K".to_string() } else if *height >= 1440 { "2K".to_string() } else if *height > 0 { format!("{height}p") } else { "Saved".to_string() };
                         meta_parts.push(format!("Video {res} ({})", size(*vb)));
                     }
-                    crate::downloads::VideoStatus::Downloading { bytes: vb, height, .. } => {
+                    crate::downloads::VideoStatus::Downloading { bytes: vb, total: vt, speed_bps: vs, height } => {
                         let res = match height {
                             Some(h) if *h >= 2160 => " 4K",
                             Some(h) if *h >= 1440 => " 2K",
                             Some(h) if *h > 0 => " HD",
                             _ => "",
                         };
-                        meta_parts.push(format!("Video{res} ({})", size(*vb)));
+                        let prog_txt = match vt {
+                            Some(t) if *t > 0 => {
+                                let pct = ((*vb as f64 / *t as f64) * 100.0).clamp(0.0, 100.0);
+                                video_bar = Some((pct / 100.0) as f32);
+                                format!("Downloading video{res} · {} / {} ({:.0}%)", size(*vb), size(*t), pct)
+                            }
+                            _ => format!("Downloading video{res} · {}", size(*vb)),
+                        };
+                        let vspeed = if *vs > 1024.0 { format!(" · {}/s", size(*vs as u64)) } else { String::new() };
+                        meta_parts.push(format!("{prog_txt}{vspeed}"));
                     }
                     crate::downloads::VideoStatus::Failed(_) => {
                         meta_parts.push("Video failed".into());
@@ -438,6 +448,17 @@ pub(crate) fn content<'a>(
                     meta_parts.push(tr_str("About saved").into());
                 }
                 details = details.child(text(meta_parts.join(" · "), font(12.0, *TEXT_SECONDARY)));
+                if let Some(frac) = video_bar {
+                    details = details.child(
+                        div()
+                            .w_full()
+                            .h(3.0)
+                            .radius(1.5)
+                            .bg(Color::WHITE.with_alpha(0.12))
+                            .clip()
+                            .child(div().w_pct(frac.clamp(0.02, 1.0) * 100.0).h(3.0).radius(1.5).bg(*ACCENT)),
+                    );
+                }
                 if !download.has_lyrics && ui.clicked(retry_lyric) {
                     action = Some(Action::RetryLyrics(Some(song.id.clone())));
                 }

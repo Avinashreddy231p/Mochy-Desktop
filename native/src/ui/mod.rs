@@ -623,6 +623,11 @@ impl Ui {
         self.anim(id, if on { 1.0 } else { 0.0 }, duration, Curve::Ios)
     }
 
+    // whether scroll views show a bar down their side
+    pub fn show_scroll_bars(&mut self, on: bool) {
+        self.engine.bars = on;
+    }
+
     // scroll views drawn until this is cleared get room to scroll their end above whatever floats below y
     pub fn set_floating_foot(&mut self, y: Option<f32>) {
         self.engine.foot = y;

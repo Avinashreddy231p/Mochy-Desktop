@@ -59,7 +59,7 @@ impl Shell {
         let Some(song) = self.current.clone() else { return };
         self.play_from.drop_waiting();
         self.play_from.state = State::Asking { song: song.id.clone(), place: module.id.clone() };
-        self.backend.play_from(song, module.clone(), stream_wish(&self.settings));
+        self.backend.play_from(song, module.clone(), stream_wish(&self.settings).is_high);
     }
 
     pub(crate) fn accept_play_from(&mut self, song_id: String, from: String, result: Result<Playable, String>) {

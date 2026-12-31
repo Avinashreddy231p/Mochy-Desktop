@@ -555,6 +555,13 @@ pub(crate) fn efficient_rendering(s: &AppSettings) -> bool {
     !crate::system::MOBILE && pref_bool(s, &["behavior", "efficientRendering"], true)
 }
 
+pub(crate) fn high_quality_stream(s: &AppSettings) -> bool {
+    if pref_bool(s, &["behavior", "dataSaver"], false) {
+        return false;
+    }
+    s.audio_quality != "low" && s.high_quality_audio
+}
+
 pub(crate) fn background_restriction_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["behavior", "backgroundRestriction"], true)
 }

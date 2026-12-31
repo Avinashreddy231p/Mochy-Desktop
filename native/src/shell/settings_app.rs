@@ -111,7 +111,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
 }
 
-pub(super) fn storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+pub(super) fn storage<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("st-clear")) {
         shell.backend.clear_cache();
     }
@@ -121,6 +121,64 @@ pub(super) fn storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     if ui.clicked(id("st-import")) {
         shell.backend.import_user_data();
     }
+    if ui.clicked(id("st-dl-open")) {
+        shell.backend.open_downloads_folder(None);
+    }
+    if ui.clicked(id("st-dl-pick")) {
+        shell.backend.pick_downloads_folder();
+    }
+    if ui.clicked(id("st-dl-reset")) {
+        set_pref(&mut shell.settings, &["downloads", "folder"], json!(""));
+        shell.backend.set_downloads_folder(None);
+        *dirty = true;
+    }
+    let dl_include = super::settings_prefs::include_downloads_in_local(&shell.settings);
+    let dl_lyrics = super::settings_prefs::downloads_save_lyrics(&shell.settings);
+    let dl_covers = super::settings_prefs::downloads_save_covers(&shell.settings);
+    let dl_video = super::settings_prefs::downloads_save_video(&shell.settings);
+    let dl_vid_q = super::settings_prefs::downloads_video_quality(&shell.settings).to_string();
+    let (r_inc, f_inc) = super::settings::toggle_row(ui, id("st-dl-include"), Some("music"), "Include downloads in Local music", dl_include);
+    let (r_lyr, f_lyr) = super::settings::toggle_row(ui, id("st-dl-lyrics"), Some("lyrics"), "Save lyrics with downloads", dl_lyrics);
+    let (r_cov, f_cov) = super::settings::toggle_row(ui, id("st-dl-covers"), Some("image"), "Save covers with downloads", dl_covers);
+    let (r_vid, f_vid) = super::settings::toggle_row(ui, id("st-dl-video"), Some("play"), "Download video along with song", dl_video);
+    if f_inc {
+        set_pref(&mut shell.settings, &["downloads", "includeInLocal"], json!(!dl_include));
+        *dirty = true;
+    }
+    if f_lyr {
+        set_pref(&mut shell.settings, &["downloads", "saveLyrics"], json!(!dl_lyrics));
+        *dirty = true;
+    }
+    if f_cov {
+        set_pref(&mut shell.settings, &["downloads", "saveCovers"], json!(!dl_covers));
+        *dirty = true;
+    }
+    if f_vid {
+        set_pref(&mut shell.settings, &["downloads", "saveVideo"], json!(!dl_video));
+        *dirty = true;
+    }
+    const VID_QUALITIES: [(&str, &str); 5] = [
+        ("2160", "4K"),
+        ("1440", "2K"),
+        ("1080", "1080p"),
+        ("720", "720p"),
+        ("480", "480p"),
+    ];
+    let mut vid_q_row = row().w_full().wrap().gap(6.0);
+    for (qi, (key, label)) in VID_QUALITIES.iter().enumerate() {
+        let qid = id_at("st-dl-vid-q", qi);
+        if ui.clicked(qid) {
+            set_pref(&mut shell.settings, &["downloads", "videoQuality"], json!(*key));
+            *dirty = true;
+        }
+        vid_q_row = vid_q_row.child(action_pill(ui, qid, *label, false, dl_vid_q == *key));
+    }
+
+    let dl_rows = shell.backend.downloads.rows();
+    let dl_bytes: u64 = dl_rows.iter().map(crate::downloads::Download::file_bytes).sum();
+    let custom_dir = super::settings_prefs::downloads_folder(&shell.settings);
+    let dl_path = shell.backend.downloads.root().to_string_lossy().into_owned();
+
     let st = shell.storage;
     let stat_box = |label: &'static str, value: String| {
         col()
@@ -136,15 +194,62 @@ pub(super) fn storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
 
     let stats_row = row()
         .w_full()
+        .wrap()
         .gap(10.0)
         .child(stat_box("Library", format_bytes(st.library_bytes)))
         .child(stat_box("Music files", format_bytes(st.local_bytes)))
+        .child(stat_box("Downloads", format_bytes(dl_bytes)))
         .child(stat_box("Playlist covers", format_bytes(st.covers_bytes)));
+
+    let folder_card = card_group()
+        .pad(16.0, 16.0, 16.0, 16.0)
+        .gap(10.0)
+        .child(
+            col()
+                .gap(3.0)
+                .child(text("Downloads folder", bold(14.0, *TEXT)))
+                .child(text(dl_path, font(12.0, *TEXT_SECONDARY).lines(2))),
+        )
+        .child(
+            row()
+                .w_full()
+                .wrap()
+                .gap(8.0)
+                .child(action_pill(ui, id("st-dl-pick"), "Change folder", false, false))
+                .child(action_pill(ui, id("st-dl-open"), "Open folder", false, false))
+                .child_if(custom_dir.is_some(), || action_pill(ui, id("st-dl-reset"), "Reset default", false, false)),
+        );
+
+    let mut dl_toggles = card_group()
+        .child(r_inc)
+        .child(row_divider())
+        .child(r_lyr)
+        .child(row_divider())
+        .child(r_cov)
+        .child(row_divider())
+        .child(r_vid);
+    if dl_video {
+        dl_toggles = dl_toggles
+            .child(row_divider())
+            .child(
+                col()
+                    .w_full()
+                    .pad(12.0, 16.0, 14.0, 16.0)
+                    .gap(8.0)
+                    .child(text("Video download quality", bold(13.5, *TEXT)))
+                    .child(text("Falls back to highest available quality if your selection isn't available.", font(11.5, *TEXT_SECONDARY)))
+                    .child(vid_q_row),
+            );
+    }
 
     col()
         .w_full()
         .child(head(Category::Storage))
         .child(stats_row)
+        .child(section_title("Downloads"))
+        .child(folder_card)
+        .child(crate::ui::div().h(8.0))
+        .child(dl_toggles)
         .child(section_title("Make room"))
         .child(act_row(ui, "st-clear", "Clear the cache", "Covers and pages load again the next time you see them.", "Clear"))
         .child(section_title("Backup"))
@@ -177,11 +282,57 @@ pub(super) fn advanced<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         use super::alert::{Alert, AlertAction::*};
         shell.alert = Some(Alert::problem("Put every setting back?", "Everything on these pages goes back to how it was at the start. Your name, library, playlists and downloads stay.", vec![Cancel, ResetSettings]));
     }
+    if ui.clicked(id("adv-reset-app")) {
+        shell.settings_ui.confirm_reset_app = true;
+    }
+    if ui.clicked(id("adv-reset-app-cancel")) {
+        shell.settings_ui.confirm_reset_app = false;
+    }
+    if ui.clicked(id("adv-reset-app-confirm")) {
+        shell.settings_ui.confirm_reset_app = false;
+        shell.toast("Resetting Mochy and restarting…".into());
+        shell.backend.reset_app();
+    }
+    let danger = crate::gfx::Color::hex(0xFF6B6B);
+    let reset_app_row = if shell.settings_ui.confirm_reset_app {
+        col()
+            .w_full()
+            .p(14.0)
+            .gap(10.0)
+            .child(text(
+                "This erases all profiles, library data, playlists, history, stats, settings, logins, and cached covers on this computer, then restarts Mochy. Your local music files and cloud accounts stay safe.",
+                font(12.5, danger).line_height(1.4),
+            ))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(action_pill(ui, id("adv-reset-app-confirm"), "Erase everything & restart", true, true))
+                    .child(action_pill(ui, id("adv-reset-app-cancel"), "Cancel", false, false)),
+            )
+    } else {
+        row()
+            .w_full()
+            .px(14.0)
+            .py(11.0)
+            .gap(14.0)
+            .align_center()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("Reset whole app", bold(14.0, danger)))
+                    .child(text("Erase all local data and profiles, and start fresh.", font(12.0, *TEXT_SECONDARY))),
+            )
+            .child(action_pill(ui, id("adv-reset-app"), "Reset whole app", true, false))
+    };
     let management = (!crate::system::MOBILE).then(|| management(shell, ui));
     col()
         .w_full()
         .child(head(Category::Advanced))
         .child(act_row(ui, "adv-reset", "Put every setting back", "Your library, playlists and downloads stay as they are.", "Reset"))
+        .child(section_title("Factory reset"))
+        .child(card_group().child(reset_app_row))
         .child_opt(management)
 }
 
