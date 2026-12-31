@@ -1,6 +1,6 @@
 // the home page, a full bleed hero carousel and then youtube music's own home shelves over the ambient wash
 
-use super::drawn_cover::Drawn;
+use super::artwork::CoverStyle;
 use super::hero::{Hero, HeroAction, Personal};
 use super::sections::{self, Look, Own, Row};
 use super::shelves::{self, Frame};

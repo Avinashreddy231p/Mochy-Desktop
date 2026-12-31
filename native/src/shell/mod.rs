@@ -1287,7 +1287,7 @@ impl Shell {
                 return Some(Duration::ZERO);
             }
             let scroll_y = ui.scroll_offset(id("home"));
-            if self.home.hero.is_animating(scroll_y) {
+            if self.home.hero.is_animating(scroll_y, false) {
                 return Some(Duration::ZERO);
             }
             if let Some(secs) = self.home.hero.next_auto_turn(scroll_y, time) {
@@ -2430,7 +2430,7 @@ impl Shell {
                     return;
                 }
                 let playing = self.playing();
-                match self.home.update_hero(ui, self.current.as_ref(), playing, time) {
+                match self.home.update_hero(ui, self.current.as_ref(), playing, time, true) {
                     HeroAction::Play(song) => self.pick(song),
                     HeroAction::TogglePlay => self.toggle_play(),
                     HeroAction::Open(opened) => self.open(opened, clicked_rect),

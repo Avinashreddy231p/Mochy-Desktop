@@ -1399,7 +1399,9 @@ impl InnerTube {
         video_id: &str,
         max_height: u32,
     ) -> Result<(VideoStreamInfo, String), String> {
-        let response = self.player_with_retry(client, video_id).await?;
+        let session = self.visitor_for(client).await;
+        let body = json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true });
+        let response = self.post_inner(&self.play_http(), "player", client, body, &[], session.as_deref()).await?;
         let formats = response.get("streamingData").get("adaptiveFormats").array();
         let mut candidates: Vec<(u32, u8, u32, String, &Json)> = formats
             .iter()
@@ -1472,13 +1474,17 @@ impl InnerTube {
         video_id: &str,
         max_height: u32,
     ) -> Result<VideoStreamInfo, String> {
-        let response = self.player_with_retry(client, video_id).await?;
+        let session = self.visitor_for(client).await;
+        let body = json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true });
+        let response = self.post_inner(&self.play_http(), "player", client, body, &[], session.as_deref()).await?;
         let picked = self
             .pick_video_stream(&response, client, video_id, max_height)
             .ok_or_else(|| format!("{}: no H.264 MP4 stream", client.name))?;
-        if self.serves_whole_url(&picked.url, &picked.headers, picked.content_length).await {
+        let link = Link { url: picked.url.clone(), headers: picked.headers.clone(), size: picked.content_length };
+        if self.reach(&link).await == super::links::Reach::Whole {
             return Ok(picked);
         }
+        self.forget_visitor(client, session.as_deref()).await;
         Err(format!("{}: stream rejected (403/bot)", client.name))
     }
 

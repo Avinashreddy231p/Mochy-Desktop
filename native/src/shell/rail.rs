@@ -56,13 +56,6 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     // a look can hide its floating rail by fading it out, and then there's nothing to draw or to click
     let shown = !style.hidden() && (docked || (style.num(Num::Opacity, 1.0) > 0.001 && places.rail.w > 1.0));
     if shown {
-        if pieces(style, RAIL_PIECES).split_whitespace().any(|s| s == "playlists") {
-            let mut lane = places.rail;
-            if !docked {
-                lane.w -= style.num(Num::PadRight, 0.0);
-            }
-            ui.scroll_region(id("rail-scroll"), lane);
-        }
         let rail = build(shell, ui, scene.scale(), style, places.rail);
         ui.render(scene, text_system, rail, places.rail);
     }

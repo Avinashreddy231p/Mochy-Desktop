@@ -412,9 +412,26 @@ pub(crate) fn content<'a>(
                 if let Some(dur) = download.duration.filter(|&d| d > 0.0) {
                     meta_parts.push(format_duration(dur));
                 }
-                if let crate::downloads::VideoStatus::Ready { bytes: vb, height, .. } = &download.video_status {
-                    let res = if *height >= 2160 { "4K".to_string() } else if *height >= 1440 { "2K".to_string() } else if *height > 0 { format!("{height}p") } else { "Saved".to_string() };
-                    meta_parts.push(format!("Video {res} ({})", size(*vb)));
+                match &download.video_status {
+                    crate::downloads::VideoStatus::Ready { bytes: vb, height, .. } => {
+                        let res = if *height >= 2160 { "4K".to_string() } else if *height >= 1440 { "2K".to_string() } else if *height > 0 { format!("{height}p") } else { "Saved".to_string() };
+                        meta_parts.push(format!("Video {res} ({})", size(*vb)));
+                    }
+                    crate::downloads::VideoStatus::Downloading { bytes: vb, height, .. } => {
+                        let res = match height {
+                            Some(h) if *h >= 2160 => " 4K",
+                            Some(h) if *h >= 1440 => " 2K",
+                            Some(h) if *h > 0 => " HD",
+                            _ => "",
+                        };
+                        meta_parts.push(format!("Video{res} ({})", size(*vb)));
+                    }
+                    crate::downloads::VideoStatus::Failed(_) => {
+                        meta_parts.push("Video failed".into());
+                    }
+                    crate::downloads::VideoStatus::None => {
+                        meta_parts.push("No video".into());
+                    }
                 }
                 meta_parts.push(tr_str(if download.has_lyrics { "Lyrics saved" } else { "No lyrics" }).into());
                 if download.has_about {

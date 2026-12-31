@@ -32,7 +32,7 @@ impl Refusal {
 }
 
 #[derive(Debug, PartialEq)]
-enum Reach {
+pub(super) enum Reach {
     Whole,
     CutOff,
     NoAnswer,
@@ -80,7 +80,7 @@ impl InnerTube {
     }
 
     // asks for the last byte, and asks again when nothing answers since one lost connection says nothing about the link
-    async fn reach(&self, link: &Link) -> Reach {
+    pub(super) async fn reach(&self, link: &Link) -> Reach {
         let byte = link.size.map_or(PAST_THE_CUT, |size| size.saturating_sub(1));
         for _ in 0..2 {
             let mut ask = self.play_http().get(&link.url).header("Range", format!("bytes={byte}-{byte}")).timeout(REACH_TIMEOUT);

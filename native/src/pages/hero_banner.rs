@@ -24,7 +24,7 @@ pub(super) fn paint(p: &mut Painter<'_>, rect: Rect, (sharp, haze): (Option<Imag
     let side = Some(((art.x, art.y), (art.x + art.w * FEATHER, art.y)));
     let foot = Some(((art.x, art.bottom()), (art.x, art.bottom() - art.h * 0.4)));
     // the blurred copy keeps its place until the sharp one is all the way in
-    if let Some(haze) = haze.filter(|_| sharp.is_none_or(|sharp| p.scene.arrived(sharp) < 1.0)) {
+    if let Some(haze) = haze.filter(|_| sharp.is_none()) {
         p.scene.image_uv_ramped(haze, art, crop(art), 0.92 * strength, [side, foot]);
     }
     if let Some(sharp) = sharp {

@@ -834,7 +834,7 @@ fn paint_cover(p: &mut Painter<'_>, rect: Rect, (sharp, haze): (Option<ImageId>,
     let wipe = wipe.map(|(a, b)| (local(a), local(b)));
     let fit = cover_fit(rect, ART_W / ART_H);
     // the small blurred copy is here long before the big one, so it holds the place and the sharp one fades in over it
-    let is_settled = sharp.is_some_and(|sharp| p.scene.arrived(sharp) >= 1.0);
+    let is_settled = sharp.is_some();
     if let Some(haze) = haze.filter(|_| !is_settled) {
         p.scene.image_ramped(haze, fit, 1.0, [wipe, None]);
     }

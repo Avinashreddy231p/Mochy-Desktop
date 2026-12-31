@@ -3669,7 +3669,7 @@ fn classify_stream_error(reason: &str) -> String {
 
 async fn youtube_audio(innertube: &InnerTube, song_id: &str, high_quality: bool) -> Result<StreamInfo, String> {
     // youtube's player answer sometimes never comes, and past this saying so beats a song that silently never starts
-    let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(song_id, high_quality)).await;
+    let asked = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(song_id, &mochy_core::youtube::wish::Wish { is_high: high_quality, ..Default::default() })).await;
     let info = match asked {
         Ok(Ok(info)) => info,
         Ok(Err(reason)) => {
@@ -4258,7 +4258,7 @@ async fn transfer_audio(innertube: &InnerTube, song_id: &str, high_quality: bool
             if refreshes < MAX_REFRESHES && info.expires_at_unix > 0 {
                 refreshes += 1;
                 innertube.invalidate_stream(song_id).await;
-                if let Ok(Ok(fresh)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(song_id, high_quality)).await {
+                if let Ok(Ok(fresh)) = tokio::time::timeout(STREAM_TIMEOUT, innertube.stream(song_id, &mochy_core::youtube::wish::Wish { is_high: high_quality, ..Default::default() })).await {
                     if fresh.codec == info.codec {
                         info = fresh;
                         continue;

@@ -306,8 +306,19 @@ pub(super) fn draw(
     }
     if ui.clicked(id("yt-watch-dl")) {
         if let Some(song) = shell.current.clone() {
-            shell.backend.download_song(song, true);
-            shell.toast("Downloading song...".to_string());
+            let dl_state = shell.backend.downloads.rows().into_iter().find(|d| d.song.id == song.id);
+            let already_busy_or_done = matches!(
+                dl_state.as_ref().map(|d| &d.status),
+                Some(crate::downloads::Status::Ready { .. })
+                    | Some(crate::downloads::Status::Downloading { .. })
+            );
+            if already_busy_or_done {
+                shell.full_open = false;
+                shell.show_downloads();
+            } else {
+                shell.backend.download_song(song, true);
+                shell.toast("Downloading song...".to_string());
+            }
         }
     }
     if ui.clicked(id("yt-close-bottom")) {
@@ -1002,6 +1013,50 @@ fn draw_watch_section(
         .child(icon(if shell.playing() { "pause" } else { "play" }, 14.0, Color::BLACK))
         .child(text(if shell.playing() { "Pause" } else { "Play" }, bold(13.5, Color::BLACK)));
 
+    let dl_row = cur_song.as_ref().and_then(|song| {
+        shell.backend.downloads.rows().into_iter().find(|d| d.song.id == song.id)
+    });
+    let dl_id = id("yt-watch-dl");
+    let dl_lit = hover(ui, dl_id);
+    let (dl_active, dl_done, dl_label) = match dl_row.as_ref().map(|d| &d.status) {
+        Some(crate::downloads::Status::Ready { .. }) => (false, true, String::new()),
+        Some(crate::downloads::Status::Downloading { bytes, total, .. }) => {
+            let lbl = match total {
+                Some(t) if *t > 0 => format!("{}%", ((*bytes as f64 / *t as f64) * 100.0).round().clamp(0.0, 99.0) as u32),
+                _ => "…".to_string(),
+            };
+            (true, false, lbl)
+        }
+        _ => (false, false, String::new()),
+    };
+    let dl_circle_btn = row()
+        .id(dl_id)
+        .size(38.0, 38.0)
+        .no_shrink()
+        .radius(19.0)
+        .center()
+        .bg(if dl_active || dl_done {
+            accent.with_alpha(0.14 + 0.08 * dl_lit)
+        } else {
+            Color::WHITE.with_alpha(0.08 + 0.08 * dl_lit)
+        })
+        .stroke(
+            1.0,
+            if dl_active || dl_done {
+                accent.with_alpha(0.38)
+            } else {
+                Color::WHITE.with_alpha(0.10)
+            },
+        )
+        .scale(bounce(ui, dl_id, 1.05, 0.93))
+        .child(if dl_active {
+            text(dl_label, bold(9.5, accent))
+        } else if dl_done {
+            icon("check", 15.0, accent)
+        } else {
+            icon("download", 15.0, Color::WHITE)
+        });
+
     let hero_actions = row()
         .gap(8.0)
         .align_center()
@@ -1009,7 +1064,7 @@ fn draw_watch_section(
         .child(yt_watch_circle_btn(ui, id("yt-watch-like"), if liked { "heartFilled" } else { "heart" }, liked, accent))
         .child(yt_watch_circle_btn(ui, id("yt-watch-find"), "search", false, Color::WHITE))
         .child(yt_watch_circle_btn(ui, id("yt-watch-quality"), "settings", false, Color::WHITE))
-        .child(yt_watch_circle_btn(ui, id("yt-watch-dl"), "download", false, Color::WHITE));
+        .child(dl_circle_btn);
 
     let cover_sz = 112.0;
     let album_art = shell.images.get(&shell.backend, &cover_url, cover_sz, cover_sz, s);
