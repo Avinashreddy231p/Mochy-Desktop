@@ -383,6 +383,10 @@ pub(crate) fn scroll_bars(s: &AppSettings) -> bool {
     pref_bool(s, &["appearance", "scrollBars"], false)
 }
 
+pub(crate) fn ui_style_v21(s: &AppSettings) -> bool {
+    pref_str(s, &["appearance", "uiStyle"], "bento") == "v21"
+}
+
 pub(crate) fn high_bloom_enabled(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "lyricsHighBloom"], s.lyrics_glow)
 }

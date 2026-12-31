@@ -8,6 +8,7 @@ mod firewall;
 mod flow_webview;
 mod gfx;
 mod i18n;
+mod i18n_pages;
 #[cfg(target_os = "linux")]
 mod gnome_panel;
 mod images;

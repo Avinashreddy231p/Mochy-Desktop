@@ -54,6 +54,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     entry("Glowing lyrics", "glow high quality bloom lyrics", Category::NowPlaying, "np-ly-bloom"),
     entry("Use my own order", "lyrics source provider order priority custom sort override apple musixmatch lrclib", Category::NowPlaying, "adv-lyrics-order"),
     entry("Cover rounding", "corner radius artwork", Category::Appearance, "ap-rad"),
+    entry("UI features mode", "interface style bento v21 2.1.0 look switch features", Category::Appearance, "ap-uistyle-0"),
     entry("Turn the Home covers by themselves", "auto advance hero carousel", Category::Appearance, "ap-hero"),
     entry("Colours behind pages", "animated ambient backdrop background colors", Category::Appearance, "ap-amb"),
     entry("Show scroll bars", "scrollbar bar slider", Category::Appearance, "ap-bars"),

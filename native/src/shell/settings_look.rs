@@ -34,6 +34,8 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         .w_full()
         .child(head(Category::Appearance))
         .child(look)
+        .child(section_title("Interface style"))
+        .child(ui_style_card(shell, ui, dirty))
         .child(section_title("Covers"))
         .child(covers)
         .child(section_title("Pages"))
@@ -67,6 +69,34 @@ fn look_card<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child_opt(logo)
         .child(col().grow(1.0).min_w(0.0).gap(3.0).child(text_raw(name, bold(16.0, *TEXT).lines(1))).child(text("The look all of Mochy wears. Click to try another.", font(12.5, *TEXT_SECONDARY).lines(1))))
         .child(icon("chevron", 15.0, *TEXT_SECONDARY))
+}
+
+fn ui_style_card<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    let is_v21 = super::settings_prefs::ui_style_v21(&shell.settings);
+    let mut pills = row().gap(6.0);
+    for (idx, (key, label)) in [("bento", "Bento (classic)"), ("v21", "Mochy 2.1.0")].into_iter().enumerate() {
+        let me = id_at("ap-uistyle", idx);
+        let on = (key == "v21") == is_v21;
+        if ui.clicked(me) && !on {
+            set_pref(&mut shell.settings, &["appearance", "uiStyle"], json!(key));
+            *dirty = true;
+        }
+        pills = pills.child(chip(ui, me, label, on));
+    }
+    let note = if is_v21 {
+        "Enables v2.1.0 UI features (player flight, v2.1.0 artist/profile views) alongside your look."
+    } else {
+        "Keeps your custom Bento layouts, Stats, watch page, and dual-bar Downloads."
+    };
+    card_group().child(
+        col()
+            .w_full()
+            .p(14.0)
+            .gap(8.0)
+            .child(text("UI features mode", bold(14.0, *TEXT)))
+            .child(text(note, font(12.0, *TEXT_SECONDARY)).wrap())
+            .child(pills),
+    )
 }
 
 // how round covers are, with three of them to see it on

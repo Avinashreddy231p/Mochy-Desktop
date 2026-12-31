@@ -2,7 +2,8 @@
 
 use super::sheet::{panel, place, scrim, GAP};
 use super::{LyricsState, Shell};
-use crate::backend::{LyricsOffer, LyricsPick};
+use crate::backend::LyricsPick;
+type LyricsOffer = (LyricsProvider, i32);
 use crate::gfx::{Color, Scene, TextSystem};
 use crate::theme::{bold, font, MENU_LIT, MENU_TILE, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, icon, id, id_at, row, sub, text, text_raw, El, Id, Ui};
@@ -65,8 +66,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         return;
     }
     if ui.clicked(id("lm-reset")) {
-        shell.nudge_lyrics(None);
-        shell.save_lyrics_offset();
+        shell.adjust_lyrics_offset(None);
         return;
     }
     // picking leaves the menu open, so one source can be held against another while the song plays
@@ -124,12 +124,12 @@ fn offers(shell: &Shell) -> Vec<LyricsOffer> {
     let mut offers = shell.lyrics_found.as_ref().filter(|(id, _)| Some(id.as_str()) == song).map(|(_, found)| found.clone()).unwrap_or_default();
     // the ones that tie keep the order from settings
     let order = shell.settings.ordered_enabled_providers();
-    offers.sort_by_key(|offer| (std::cmp::Reverse(offer.sync), order.iter().position(|p| *p == offer.provider)));
+    offers.sort_by_key(|offer| (std::cmp::Reverse(offer.1), order.iter().position(|p| *p == offer.0)));
     offers
 }
 
 fn missing(shell: &Shell, offers: &[LyricsOffer]) -> Vec<&'static str> {
-    shell.settings.ordered_enabled_providers().iter().filter(|p| offers.iter().all(|offer| offer.provider != **p)).map(LyricsProvider::display_name).collect()
+    shell.settings.ordered_enabled_providers().iter().filter(|p| offers.iter().all(|offer| offer.0 != **p)).map(LyricsProvider::display_name).collect()
 }
 
 // what's on screen right now and how closely it follows the song
@@ -179,10 +179,11 @@ fn sources<'a>(shell: &Shell, ui: &mut Ui, offers: &[LyricsOffer], rest: &[&'sta
         _ => None,
     };
     for offer in offers {
-        let Some(i) = order.iter().position(|p| *p == offer.provider) else { continue };
+        let Some(i) = order.iter().position(|p| *p == offer.0) else { continue };
         let me = id_at("lm-src", i);
-        let on = picked(ui, me, shell.lyrics_source == Some(offer.provider));
+        let on = picked(ui, me, shell.lyrics_source == Some(offer.0));
         let (ink, soft) = inks(on);
+        let sync_lbl = crate::i18n::tr_str(sync_words(offer.1)).to_string();
         let names = col()
             .grow(1.0)
             .w(0.0)
@@ -192,11 +193,11 @@ fn sources<'a>(shell: &Shell, ui: &mut Ui, offers: &[LyricsOffer], rest: &[&'sta
                 row()
                     .gap(7.0)
                     .align_center()
-                    .child(text(offer.provider.display_name(), bold(14.0, ink).lines(1)))
-                    .child_if(playing == Some(offer.provider), || icon("graphicEq", 13.0, ink)),
+                    .child(text(offer.0.display_name(), bold(14.0, ink).lines(1)))
+                    .child_if(playing == Some(offer.0), || icon("graphicEq", 13.0, ink)),
             )
-            .child(text_raw(offer.first_line.clone(), font(12.0, soft).lines(1)));
-        list = list.child(source_row(ui, me, on).bg(tile(ui, me, on)).child(names).child(badge(offer.sync, ink)));
+            .child(text_raw(sync_lbl, font(12.0, soft).lines(1)));
+        list = list.child(source_row(ui, me, on).bg(tile(ui, me, on)).child(names).child(badge(offer.1, ink)));
     }
     if rest.is_empty() {
         return list;
@@ -232,12 +233,9 @@ fn badge<'a>(sync: i32, ink: Color) -> El<'a> {
 // how far the words were moved for this song, with a button for each way that keeps going while it's held
 fn timing<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     for (me, step) in [("lm-later", -STEP_MS), ("lm-sooner", STEP_MS)] {
-        let (steps, is_done) = held(ui, id(me));
+        let (steps, _is_done) = held(ui, id(me));
         if steps {
-            shell.nudge_lyrics(Some(step));
-        }
-        if is_done {
-            shell.save_lyrics_offset();
+            shell.adjust_lyrics_offset(Some(step));
         }
     }
     let moved = shell.song_lyrics_offset_ms();
