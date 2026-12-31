@@ -3,7 +3,8 @@
 // the pages pick these up as they're ported, so some sit unused for now
 #![allow(dead_code)]
 
-use super::drawn_cover::{self, CoverStyle, Drawn};
+pub use super::drawn_cover::CoverStyle;
+use super::drawn_cover::{self, Drawn};
 use super::Covers;
 use crate::gfx::{Color, Fill, ImageId, Rect, Scene};
 use crate::theme::SURFACE;

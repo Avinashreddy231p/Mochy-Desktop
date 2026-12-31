@@ -45,6 +45,10 @@ impl CoverStyle {
     ];
 
     // the first four are the phone's own keys, and the rest reach it as the nearest of those
+    pub fn from_key(key: &str) -> Option<Self> {
+        Drawn::from_key(key).map(|d| d.style)
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             CoverStyle::GradientTop => "gt",

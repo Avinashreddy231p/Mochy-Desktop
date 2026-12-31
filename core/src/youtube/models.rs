@@ -37,9 +37,11 @@ pub struct SongItem {
 
 impl SongItem {
     pub fn artist_names(&self) -> String {
+        let mut seen = std::collections::HashSet::new();
         self.artists
             .iter()
-            .map(|a| a.name.as_str())
+            .map(|a| a.name.trim())
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
             .collect::<Vec<_>>()
             .join(", ")
     }

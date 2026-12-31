@@ -2602,7 +2602,7 @@ fn build_cover<'a>(
         return match choice {
             CoverChoice::Generated(style) => {
                 let seed_art = songs.first().map(|s| s.thumbnail.as_str()).filter(|u| !u.is_empty());
-                artwork::artwork(covers, Art::Generated { style, title, seed: pid, artwork: seed_art }, Shape::Rounded(16.0), size, size)
+                artwork::artwork(covers, Art::Generated { drawn: style, title, seed: pid, artwork: seed_art }, Shape::Rounded(16.0), size, size)
             }
             CoverChoice::Picked(_) => {
                 let path = raw_choice.map(str::trim).unwrap_or("");

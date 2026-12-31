@@ -161,7 +161,7 @@ fn submit(shell: &mut Shell) {
     // the picture tile with nothing picked leaves the cover to the songs, like the phone
     let cover = form.touched.then_some(form.pick).and_then(|pick| match pick {
         Pick::Picture => form.picture.map(CoverPick::Picture),
-        Pick::Songs => Some(CoverPick::Songs),
+        Pick::Songs => None,
         Pick::Style(style) => Some(CoverPick::Style(Drawn { style, hue: form.hue }.key())),
     });
     let edit = if form.editing {

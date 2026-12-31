@@ -32,6 +32,8 @@ mod remote;
 pub(crate) mod hangul;
 pub(crate) mod romanize;
 pub(crate) mod settings;
+mod player_flight;
+mod soft_cover;
 mod settings_app;
 #[cfg(target_os = "windows")]
 mod smtc_bridge;
@@ -108,6 +110,7 @@ pub enum Tab {
     Local,
     Downloads,
     Stats,
+    Profile,
     Search,
 }
 
@@ -215,6 +218,8 @@ pub struct Shell {
     pub full_progress: Option<f32>,
     // where the pill was last drawn, which is where the full player grows from
     pill_rect: Option<Rect>,
+    pill_cover: Option<Rect>,
+    full_flight: crate::ui::Spring,
     // the look that's on has no button for the rail, so mochy's mark opens and closes it
     pub(crate) mark_toggles: bool,
     // mochy's mark as the look draws it in the corner, none when it has no corner
@@ -243,6 +248,9 @@ pub struct Shell {
     // live youtube music video synced to the audio playhead and its eased edge colors for the player backdrop
     yt_video: Option<crate::video::YoutubeVideoPlayer>,
     pub(crate) yt_video_image: Option<crate::gfx::ImageId>,
+    pub(crate) yt_video_offline: bool,
+    pub(crate) yt_video_failed_for: Option<String>,
+    pub(crate) yt_pending_font: Option<std::path::PathBuf>,
     pub(crate) flow_video_url: Option<String>,
     pub(crate) flow_video_song_id: Option<String>,
     pub(crate) graphics: crate::gfx::Graphics,
@@ -428,6 +436,8 @@ impl Shell {
             clock_at: 0.0,
             full_progress: None,
             pill_rect: None,
+            pill_cover: None,
+            full_flight: crate::ui::Spring::at(0.0),
             mark_toggles: false,
             mark: None,
             launch: None,
@@ -446,6 +456,9 @@ impl Shell {
             canvas_bg: None,
             yt_video: None,
             yt_video_image: None,
+            yt_video_offline: false,
+            yt_video_failed_for: None,
+            yt_pending_font: None,
             flow_video_url: None,
             flow_video_song_id: None,
             graphics: crate::gfx::Graphics::default(),
@@ -681,12 +694,25 @@ impl Shell {
                             self.yt_video_image = None;
                         }
                         self.yt_ambient.reset();
+                        self.yt_video_offline = false;
                         if let Some(info) = stream {
+                            self.yt_video_offline = info.url.starts_with("file://");
+                            self.yt_video_failed_for = None;
                             self.yt_res_label = (info.width > 0 && info.height > 0).then_some((info.width, info.height));
                             let hq = info.height >= 720 || settings_prefs::canvas_high_quality(&self.settings);
                             self.yt_video = Some(crate::video::YoutubeVideoPlayer::start(song_id, info, hq, self.wake.clone()));
                         } else {
                             self.yt_res_label = None;
+                            let saved_none = self
+                                .settings
+                                .prefs
+                                .pointer(&format!("/nowPlaying/videoLinks/{song_id}"))
+                                .and_then(|v| v.as_str())
+                                == Some("none");
+                            if self.theme.is_youtube_video() && !saved_none && self.yt_video_failed_for.as_deref() != Some(&song_id) {
+                                self.yt_video_failed_for = Some(song_id);
+                                self.toast("Couldn't stream video — try Find video".to_string());
+                            }
                         }
                     }
                 }
@@ -913,6 +939,7 @@ impl Shell {
             Reply::LocalTracks { tracks, scanning } => self.local.accept(tracks, scanning),
             Reply::Outputs(list) => self.accept_outputs(list),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
+            Reply::PickedFont(path) => self.yt_pending_font = Some(path),
             Reply::Toast(msg) => {
                 self.modules.adding = false;
                 self.toast(msg);
@@ -1228,7 +1255,9 @@ impl Shell {
         if settings_prefs::animated_covers_enabled(&self.settings) && self.canvas.as_ref().is_none_or(|c| c.song_id() != song.id) {
             self.backend.canvas(song.clone(), hq);
         }
-        if settings_prefs::yt_video_enabled(&self.settings) && self.yt_video.as_ref().is_none_or(|v| v.song_id() != song.id) {
+        if (settings_prefs::yt_video_enabled(&self.settings) || self.theme.is_youtube_video())
+            && self.yt_video.as_ref().is_none_or(|v| v.song_id() != song.id)
+        {
             self.backend.video_stream(song, hq);
         }
     }
@@ -1646,7 +1675,12 @@ impl Shell {
         }
         let places = frame::places(self, ui, &m, pane);
         let (main, page) = (places.main, places.page);
-        let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
+        let v21 = settings_prefs::ui_style_v21(&self.settings);
+        let full = if v21 {
+            player_flight::step(&mut self.full_flight, ui, self.full_open, !still)
+        } else {
+            ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS })
+        };
         let full = self.full_progress.unwrap_or(full);
         self.theme.apply_fonts(text, full > 0.5);
         self.theme.tick(time, self.current.as_ref().map(|song| song.id.as_str()), full > 0.001, self.playing(), self.current_liked());
@@ -1660,20 +1694,24 @@ impl Shell {
                 self.phone_page(ui, scene, text, main, page, &m, time);
             }
         } else if full < 0.999 {
-            self.main_page(ui, scene, text, &places, time);
-            if m.rail_allowed {
-                launch::rising(scene, self.risen(0), (-28.0, 0.0), |scene| rail::draw(self, ui, scene, text, &places));
-            }
-            if places.pane_beside && pane > 0.001 {
-                pane::draw(self, ui, scene, text, &m, &places, pane);
-            }
-            // the player comes in from whichever edge it sits at
-            let edge = if places.bar.y > m.height * 0.5 { 28.0 } else { -28.0 };
-            launch::rising(scene, self.risen(1), (0.0, edge), |scene| pill::draw(self, ui, scene, text, &places));
-            self.pill_rect = ui.rect(id("pill-body")).or(Some(places.bar));
-            if !places.pane_beside && pane > 0.001 {
-                pane::draw(self, ui, scene, text, &m, &places, pane);
-            }
+            let sink_t = if v21 { full } else { 0.0 };
+            player_flight::sunk(scene, sink_t, None, |scene| {
+                self.main_page(ui, scene, text, &places, time);
+                if m.rail_allowed {
+                    launch::rising(scene, self.risen(0), (-28.0, 0.0), |scene| rail::draw(self, ui, scene, text, &places));
+                }
+                if places.pane_beside && pane > 0.001 {
+                    pane::draw(self, ui, scene, text, &m, &places, pane);
+                }
+                // the player comes in from whichever edge it sits at
+                let edge = if places.bar.y > m.height * 0.5 { 28.0 } else { -28.0 };
+                launch::rising(scene, self.risen(1), (0.0, edge), |scene| pill::draw(self, ui, scene, text, &places));
+                self.pill_rect = ui.rect(id("pill-body")).or(Some(places.bar));
+                self.pill_cover = ui.rect(id("pill-cover"));
+                if !places.pane_beside && pane > 0.001 {
+                    pane::draw(self, ui, scene, text, &m, &places, pane);
+                }
+            });
         }
         if full > 0.001 {
             let from = self.pill_rect.unwrap_or(places.bar);
@@ -1765,6 +1803,7 @@ impl Shell {
             Tab::Local => "local-page",
             Tab::Downloads => "downloads-scroll",
             Tab::Stats => "stats-scroll",
+            Tab::Profile => "pfv-scroll",
             Tab::Search if self.search.category.is_some() => "search-category",
             Tab::Search => "search",
         };
@@ -2173,7 +2212,14 @@ impl Shell {
             self.open_settings(None, None);
         }
         if ui.clicked(id("rail-profile")) {
-            self.open_settings(Some("profiles"), None);
+            if settings_prefs::ui_style_v21(&self.settings) {
+                self.full_open = false;
+                self.close_route();
+                self.close_artist();
+                self.tab = Tab::Profile;
+            } else {
+                self.open_settings(Some("profiles"), None);
+            }
         }
         if ui.clicked(id("pill-like")) {
             self.toggle_like();
@@ -2537,6 +2583,28 @@ impl Shell {
                 ui.render(scene, text, view, main);
                 if let Some(act) = action {
                     self.handle_downloads_action(act, ui.input.pointer);
+                }
+            }
+            Tab::Profile => {
+                let you = crate::pages::profile_page::You {
+                    name: settings_prefs::profile_name(&self.settings),
+                    number: settings_prefs::profile_card_number(&self.settings),
+                    joined: crate::i18n::profile_date(&settings_prefs::profile_joined_label(&self.settings)),
+                    picture: self.profiles.avatar_tex,
+                    playing: self.current.as_ref().map(|s| s.id.as_str()),
+                };
+                let (action, _picks) = {
+                    let mut covers = Covers::new(&mut self.images, &self.backend, scale);
+                    let (view, action) = crate::pages::profile_page::view(ui, &mut covers, &frame, &you, self.library.snapshot());
+                    ui.render(scene, text, view, main);
+                    (action, covers.take())
+                };
+                match action {
+                    Some(crate::pages::profile_page::Action::Edit) => self.open_settings(Some("profiles"), None),
+                    Some(crate::pages::profile_page::Action::Settings) => self.open_settings(None, None),
+                    Some(crate::pages::profile_page::Action::Artist { id, name }) => self.open_artist(id, name, ui.input.pointer.map(|(x, y)| Rect::new(x, y, 1.0, 1.0))),
+                    Some(crate::pages::profile_page::Action::Play { queue, index }) => self.play_list_local(queue, index),
+                    None => {}
                 }
             }
             Tab::Stats => {

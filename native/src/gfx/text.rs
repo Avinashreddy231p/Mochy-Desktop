@@ -50,11 +50,13 @@ pub struct TextStyle {
     pub tracking: f32,
     // past this many lines the text ends in an ellipsis, and one line never wraps, like css text-overflow
     pub max_lines: Option<usize>,
+    // optional per-span custom font family (used for custom subtitle/lyric fonts)
+    pub family: Option<Arc<str>>,
 }
 
 impl TextStyle {
     pub fn new(size: f32, weight: Weight, color: Color) -> Self {
-        Self { size, weight, color, line_height: 1.25, max_width: None, align: Align::Left, tracking: TRACKING, max_lines: None }
+        Self { size, weight, color, line_height: 1.25, max_width: None, align: Align::Left, tracking: TRACKING, max_lines: None, family: None }
     }
 
     pub fn wrap(mut self, width: f32) -> Self {
@@ -84,6 +86,11 @@ impl TextStyle {
 
     pub fn lines(mut self, lines: usize) -> Self {
         self.max_lines = Some(lines.max(1));
+        self
+    }
+
+    pub fn family(mut self, family: Arc<str>) -> Self {
+        self.family = Some(family);
         self
     }
 }
@@ -152,6 +159,8 @@ pub struct TextSystem {
     module_font_faces: Vec<fontdb::ID>,
     module_font_family: Option<String>,
     use_module_font: bool,
+    custom_font_paths: Vec<std::path::PathBuf>,
+    custom_bold_families: Vec<String>,
     swash: SwashCache,
     mask_alloc: AtlasAllocator,
     color_alloc: AtlasAllocator,
@@ -207,6 +216,8 @@ impl TextSystem {
             module_font_faces: Vec::new(),
             module_font_family: None,
             use_module_font: false,
+            custom_font_paths: Vec::new(),
+            custom_bold_families: Vec::new(),
             swash: SwashCache::new(),
             mask_alloc: AtlasAllocator::new(size2(MASK_ATLAS as i32, MASK_ATLAS as i32)),
             color_alloc: AtlasAllocator::new(size2(COLOR_ATLAS as i32, COLOR_ATLAS as i32)),
@@ -235,6 +246,10 @@ impl TextSystem {
                 self.pending_fonts = None;
                 self.module_font_faces.clear();
                 self.load_module_fonts();
+                let saved_custom = self.custom_font_paths.clone();
+                for p in &saved_custom {
+                    let _ = self.load_custom_font_inner(p);
+                }
                 self.reset_shapes();
                 true
             }
@@ -269,6 +284,43 @@ impl TextSystem {
     #[cfg(test)]
     pub(crate) fn module_family(&self) -> Option<&str> {
         self.module_font_family.as_deref()
+    }
+
+    // Loads a user-picked font file (.ttf/.otf/.ttc) into fontdb for custom subtitle/lyrics rendering
+    // without touching the app's module font. Returns the registered family name on success.
+    pub(crate) fn load_custom_font(&mut self, path: &std::path::Path) -> Option<String> {
+        let family = self.load_custom_font_inner(path)?;
+        if !self.custom_font_paths.iter().any(|p| p == path) {
+            self.custom_font_paths.push(path.to_path_buf());
+        }
+        self.reset_shapes();
+        Some(family)
+    }
+
+    fn load_custom_font_inner(&mut self, path: &std::path::Path) -> Option<String> {
+        if !std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0 && meta.len() <= 24 * 1024 * 1024) {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
+        let db = self.fonts.db_mut();
+        let faces = db.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+        let mut family: Option<String> = None;
+        let mut has_bold = false;
+        for id in &faces {
+            if let Some(face) = db.face(*id) {
+                if family.is_none() {
+                    family = face.families.first().map(|f| f.0.clone());
+                }
+                if face.weight >= fontdb::Weight::SEMIBOLD {
+                    has_bold = true;
+                }
+            }
+        }
+        let fam = family?;
+        if has_bold && !self.custom_bold_families.iter().any(|f| f == &fam) {
+            self.custom_bold_families.push(fam.clone());
+        }
+        Some(fam)
     }
 
     fn load_module_fonts(&mut self) {
@@ -502,10 +554,13 @@ impl TextSystem {
         if let (Some(lines), Some(_)) = (style.max_lines, style.max_width) {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
-        let family = self.module_font_family.as_deref().filter(|_| self.use_module_font);
+        let custom_family = style.family.as_deref();
+        let family = custom_family.or_else(|| self.module_font_family.as_deref().filter(|_| self.use_module_font));
+        let custom_has_bold = custom_family.is_some_and(|cf| self.custom_bold_families.iter().any(|f| f == cf));
         let weight = match style.weight {
-            Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
+            Weight::SemiBold if family.is_some() && custom_family.is_none() => cosmic_text::Weight::NORMAL,
             Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
+            Weight::Bold if custom_family.is_some() && !custom_has_bold => cosmic_text::Weight::NORMAL,
             Weight::Bold => cosmic_text::Weight::BOLD,
         };
         let attrs = Attrs::new().family(Family::Name(family.unwrap_or(INTER_FAMILY))).weight(weight).letter_spacing(style.tracking);
@@ -533,10 +588,13 @@ impl TextSystem {
         if let (Some(lines), Some(_)) = (style.max_lines, style.max_width) {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
-        let family = self.module_font_family.as_deref().filter(|_| self.use_module_font);
+        let custom_family = style.family.as_deref();
+        let family = custom_family.or_else(|| self.module_font_family.as_deref().filter(|_| self.use_module_font));
+        let custom_has_bold = custom_family.is_some_and(|cf| self.custom_bold_families.iter().any(|f| f == cf));
         let weight = match style.weight {
-            Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
+            Weight::SemiBold if family.is_some() && custom_family.is_none() => cosmic_text::Weight::NORMAL,
             Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
+            Weight::Bold if custom_family.is_some() && !custom_has_bold => cosmic_text::Weight::NORMAL,
             Weight::Bold => cosmic_text::Weight::BOLD,
         };
         let attrs = Attrs::new().family(Family::Name(family.unwrap_or(INTER_FAMILY))).weight(weight).letter_spacing(style.tracking);
@@ -669,6 +727,12 @@ fn layout_key(text: &str, style: &TextStyle, scale: f32) -> u64 {
     mix(&mut h, style.max_width.map_or(u64::MAX, |w| w.to_bits() as u64));
     let flags = (style.weight as u64) | ((style.align as u64) << 2) | (style.max_lines.map_or(0, |n| n as u64 + 1) << 8);
     mix(&mut h, flags);
+    if let Some(fam) = style.family.as_deref() {
+        for &b in fam.as_bytes() {
+            mix(&mut h, b as u64);
+        }
+        mix(&mut h, fam.len() as u64);
+    }
     h ^ (h >> 32)
 }
 

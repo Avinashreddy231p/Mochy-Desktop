@@ -123,6 +123,7 @@ pub enum Reply {
     Recommended(RowKind, Vec<FeedSection>),
     // a picture picked for the playlist sheet's cover
     PickedPicture(PathBuf),
+    PickedFont(PathBuf),
     // live shows and music videos off the pages of the artists played most
     ArtistVideos { live: Vec<SongItem>, music: Vec<SongItem> },
     Collection { id: CollectionId, result: Result<Collection, String> },
@@ -308,6 +309,9 @@ enum Request {
     Stream { song: SongItem, high_quality: bool, fresh: bool, handoff: Option<String> },
     PlayFrom { song: SongItem, module: Module, high_quality: bool },
     DownloadSong { song: SongItem, high_quality: bool },
+    DownloadVideoOnly { song: SongItem },
+    PickLocalVideo { song_id: String },
+    PickFont,
     DownloadPlaylist { playlist: DownloadPlaylist, continuation: Option<String>, high_quality: bool },
     RetryDownloadLyrics(Option<String>),
     SaveDownloadCovers,
@@ -928,6 +932,81 @@ impl Backend {
                                     }
                                     Some(Reply::PlayFrom { song_id: song.id, from: module.id, result })
                                 }
+                                Request::PickLocalVideo { song_id } => {
+                                    let Some(path) = crate::system::pick_file("Choose video file", "Video files", &["mp4", "m4v", "mov"]).await else {
+                                        return Ok(None);
+                                    };
+                                    let len = std::fs::metadata(&path).ok().map(|m| m.len());
+                                    let stream = mochy_core::youtube::models::VideoStreamInfo {
+                                        video_id: song_id.clone(),
+                                        url: format!("file://{}", path.to_string_lossy()),
+                                        width: 0,
+                                        height: 0,
+                                        fps: 30,
+                                        init_range: None,
+                                        index_range: None,
+                                        content_length: len,
+                                        duration: None,
+                                        headers: std::collections::HashMap::new(),
+                                    };
+                                    // Persist reference into track folder video.json if song is downloaded
+                                    let dir = downloads.track_dir(&song_id);
+                                    if dir.is_dir() {
+                                        let dest_name = path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "video.mp4".to_string());
+                                        let dest = dir.join(&dest_name);
+                                        if dest != path {
+                                            let _ = std::fs::copy(&path, &dest);
+                                        }
+                                        let meta = serde_json::json!({
+                                            "fileName": dest_name,
+                                            "videoId": song_id,
+                                            "width": 0,
+                                            "height": 0,
+                                            "fps": 30,
+                                            "bytes": len.unwrap_or(0),
+                                        });
+                                        if let Ok(encoded) = serde_json::to_vec(&meta) {
+                                            let _ = std::fs::write(dir.join("video.json"), encoded);
+                                        }
+                                    }
+                                    Some(Reply::VideoStream { song_id, stream: Some(stream) })
+                                }
+                                Request::DownloadVideoOnly { song } => {
+                                    let song = downloads::original_song(song);
+                                    if let Some(generation) = downloads.video_generation(&song.id) {
+                                        let app_settings = library.get_settings().await;
+                                        let vid_max_h = crate::shell::settings_prefs::downloads_video_max_height(&app_settings);
+                                        let saved_vid_link = app_settings
+                                            .prefs
+                                            .pointer(&format!("/nowPlaying/videoLinks/{}", song.id))
+                                            .and_then(|v| v.as_str())
+                                            .map(str::to_string);
+                                        let vid_year = year_cache
+                                            .look_up(&innertube.http, &[(song.id.clone(), song.artist_names(), song.title.clone())])
+                                            .await
+                                            .get(&song.id)
+                                            .map(|y| y.to_string());
+                                        if let Some(staged) = download_linked_video(
+                                            &innertube,
+                                            &downloads,
+                                            &song,
+                                            generation,
+                                            saved_vid_link.as_deref(),
+                                            vid_max_h,
+                                            vid_year.as_deref(),
+                                            &wake,
+                                        )
+                                        .await
+                                        {
+                                            commit_linked_video(&downloads, &song.id, generation, staged);
+                                            wake();
+                                        }
+                                    }
+                                    None
+                                }
                                 Request::DownloadSong { song, high_quality } => {
                                     let song = downloads::original_song(song);
                                     if let Some((generation, cancelled)) = downloads.begin(song.clone()) {
@@ -1340,6 +1419,10 @@ impl Backend {
                                 Request::PickPicture => {
                                     let picked = crate::system::pick_file("Choose a playlist cover", "Pictures", &["png", "jpg", "jpeg", "webp"]).await;
                                     picked.map(Reply::PickedPicture)
+                                }
+                                Request::PickFont => {
+                                    let picked = crate::system::pick_file("Choose subtitle font", "Font files", &["ttf", "otf", "ttc"]).await;
+                                    picked.map(Reply::PickedFont)
                                 }
                                 Request::PickPlaylistCover { playlist_id } => {
                                     pick_and_save_cover(&library, &playlist_id, &lib_outgoing, &wake).await;
@@ -1991,6 +2074,9 @@ impl Backend {
                                 }
                                 Request::VideoStream { song, high_quality } => {
                                     let song_id = song.id.clone();
+                                    if let Some(local) = downloads.saved_video_stream(&song_id) {
+                                        return Ok(Some(Reply::VideoStream { song_id, stream: Some(local) }));
+                                    }
                                     let flow_max_h = mods.read().await.iter()
                                         .find(|m| m.id == modules::built_in::FLOW_VIDEO && m.enabled)
                                         .and_then(|m| m.settings.iter().find(|s| s.key == "max_height").map(|s| m.value(s)))
@@ -2261,6 +2347,18 @@ impl Backend {
 
     pub(crate) fn download_song(&self, song: SongItem, high_quality: bool) {
         let _ = self.requests.send(Request::DownloadSong { song, high_quality });
+    }
+
+    pub(crate) fn download_video_only(&self, song: SongItem) {
+        let _ = self.requests.send(Request::DownloadVideoOnly { song });
+    }
+
+    pub(crate) fn pick_local_video(&self, song_id: String) {
+        let _ = self.requests.send(Request::PickLocalVideo { song_id });
+    }
+
+    pub(crate) fn pick_font(&self) {
+        let _ = self.requests.send(Request::PickFont);
     }
 
     pub(crate) fn download_playlist(&self, playlist: DownloadPlaylist, continuation: Option<String>, high_quality: bool) {

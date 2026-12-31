@@ -275,7 +275,7 @@ fn local_playlist_art(summary: &PlaylistSummary) -> Art<'_> {
     if let Some(raw) = summary.cover.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         if let Some(style) = CoverStyle::from_key(raw) {
             return Art::Generated {
-                style,
+                drawn: super::drawn_cover::Drawn { style, hue: None },
                 title: &summary.name,
                 seed: &summary.id,
                 artwork: summary.covers.iter().map(String::as_str).find(|c| !c.is_empty()),

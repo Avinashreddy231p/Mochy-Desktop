@@ -51,6 +51,26 @@ impl FrameSlot {
         self.ready = None;
         self.spare = None;
     }
+
+    pub(crate) fn upload(
+        slot: &Mutex<FrameSlot>,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        texture: &mut Option<ImageId>,
+        width: u32,
+        height: u32,
+    ) -> Option<ImageId> {
+        let pixels = slot.lock().ok()?.take_ready()?;
+        if let Some(id) = *texture {
+            renderer.update_image_premul(gpu, id, width, height, &pixels);
+        } else {
+            *texture = Some(renderer.upload_image_premul(gpu, width, height, &pixels));
+        }
+        if let Ok(mut guard) = slot.lock() {
+            guard.recycle(pixels);
+        }
+        *texture
+    }
 }
 
 // single shared http client for youtube video streaming so tls cert stores are never duplicated per song
@@ -1474,6 +1494,9 @@ fn run_yt_video(
     let mut buf = vec![0u8; frame_bytes];
     let mut last_seg: Option<usize> = None;
     let mut prefetched: VecDeque<(usize, tokio::task::JoinHandle<Option<Vec<u8>>>)> = VecDeque::new();
+    let local_path = stream.url.strip_prefix("file://").map(str::to_string);
+    let mut local_file: Option<std::fs::File> = None;
+    let mut last_clock_secs = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
     let mut last_edge_sample: Option<Instant> = None;
     let mut hidden_since: Option<Instant> = None;
 
@@ -1510,21 +1533,30 @@ fn run_yt_video(
         if jumped || decoder.is_none() {
             decoder = Some(make_decoder());
             pending.clear();
-        }
-        let mut frag_opt: Option<Vec<u8>> = None;
-        while let Some((pidx, handle)) = prefetched.pop_front() {
-            if pidx == seg_idx {
-                frag_opt = rt.block_on(handle).ok().flatten();
-                break;
-            } else if pidx < seg_idx {
-                handle.abort();
-            } else {
-                prefetched.push_front((pidx, handle));
-                break;
+            if jumped {
+                for (_, h) in prefetched.drain(..) {
+                    h.abort();
+                }
             }
         }
-        if frag_opt.is_none() {
-            frag_opt = rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end));
+        let mut frag_opt: Option<Vec<u8>> = None;
+        if let Some(path) = local_path.as_deref() {
+            frag_opt = read_local_range(&mut local_file, path, seg.byte_start, seg.byte_end);
+        } else {
+            while let Some((pidx, handle)) = prefetched.pop_front() {
+                if pidx == seg_idx {
+                    frag_opt = rt.block_on(handle).ok().flatten();
+                    break;
+                } else if pidx < seg_idx {
+                    handle.abort();
+                } else {
+                    prefetched.push_front((pidx, handle));
+                    break;
+                }
+            }
+            if frag_opt.is_none() {
+                frag_opt = rt.block_on(fetch_yt_range(http, &stream, seg.byte_start, seg.byte_end));
+            }
         }
         let Some(frag_bytes) = frag_opt else {
             std::thread::sleep(Duration::from_millis(300));
@@ -1534,19 +1566,21 @@ fn run_yt_video(
             progress_pct.store(75, Ordering::Relaxed);
             wake();
         }
-        // Keep 2 segments prefetching concurrently in the background so playback never stalls on HTTP
-        for ahead in 1..=2usize {
-            let next_idx = seg_idx + ahead;
-            if prefetched.iter().any(|(i, _)| *i == next_idx) {
-                continue;
-            }
-            if let Some(&next_seg) = segments.get(next_idx) {
-                let http_c = http.clone();
-                let stream_c = stream.clone();
-                let handle = rt.spawn(async move {
-                    fetch_yt_range(&http_c, &stream_c, next_seg.byte_start, next_seg.byte_end).await
-                });
-                prefetched.push_back((next_idx, handle));
+        // Keep 2 segments prefetching concurrently in the background for remote HTTP streams
+        if local_path.is_none() {
+            for ahead in 1..=2usize {
+                let next_idx = seg_idx + ahead;
+                if prefetched.iter().any(|(i, _)| *i == next_idx) {
+                    continue;
+                }
+                if let Some(&next_seg) = segments.get(next_idx) {
+                    let http_c = http.clone();
+                    let stream_c = stream.clone();
+                    let handle = rt.spawn(async move {
+                        fetch_yt_range(&http_c, &stream_c, next_seg.byte_start, next_seg.byte_end).await
+                    });
+                    prefetched.push_back((next_idx, handle));
+                }
             }
         }
         last_seg = Some(seg_idx);
@@ -1585,6 +1619,15 @@ fn run_yt_video(
                 break;
             }
             hidden_since = None;
+            // Detect user seeks immediately BEFORE spending CPU decoding the next sample
+            let pre_secs = clock_ms.load(Ordering::Relaxed) as f64 / 1000.0;
+            if (pre_secs - last_clock_secs).abs() > 0.75 || pre_secs + 0.4 < seg.pts_secs {
+                last_clock_secs = pre_secs;
+                seeked_away = true;
+                last_seg = None;
+                break;
+            }
+            last_clock_secs = pre_secs;
             let dt = if init.timescale > 0 && s.duration > 0 {
                 (s.duration as f64 / init.timescale as f64).clamp(0.01, 0.25)
             } else {
@@ -1681,6 +1724,19 @@ fn find_segment(segments: &[SidxSegment], secs: f64) -> usize {
         .iter()
         .rposition(|s| s.pts_secs <= secs + 0.05)
         .unwrap_or(0)
+}
+
+fn read_local_range(file: &mut Option<std::fs::File>, path: &str, start: u64, end: u64) -> Option<Vec<u8>> {
+    if file.is_none() {
+        *file = std::fs::File::open(path).ok();
+    }
+    let f = file.as_mut()?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let len = end.saturating_sub(start).saturating_add(1) as usize;
+    let mut buf = vec![0u8; len];
+    let n = f.read(&mut buf).ok()?;
+    buf.truncate(n);
+    (n > 0).then_some(buf)
 }
 
 async fn fetch_yt_range(http: &reqwest::Client, stream: &VideoStreamInfo, start: u64, end: u64) -> Option<Vec<u8>> {

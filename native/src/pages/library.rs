@@ -36,7 +36,7 @@ pub fn parse_cover_choice(raw: Option<&str>) -> Option<CoverChoice> {
         return None;
     }
     if let Some(style) = CoverStyle::from_key(value) {
-        return Some(CoverChoice::Generated(style));
+        return Some(CoverChoice::Generated(style.into()));
     }
     let valid_image = std::path::Path::new(value).is_absolute()
         || value.starts_with('/')
@@ -1010,7 +1010,7 @@ fn cover_picker<'a>(
     let mut grid = row().wrap().gap(PREVIEW_GAP);
     for (s_idx, style) in CoverStyle::ALL.into_iter().enumerate() {
         let preview_id = id_at("cover-style", s_idx);
-        let selected = matches!(choice, Some(CoverChoice::Generated(s)) if *s == style);
+        let selected = matches!(choice, Some(CoverChoice::Generated(s)) if s.style == style);
         let press = bounce(ui, preview_id, 1.02, 0.96);
         if ui.clicked(preview_id) {
             *action = LibraryAction::SetCover {
@@ -1018,7 +1018,7 @@ fn cover_picker<'a>(
                 cover: Some(style.key().to_string()),
             };
         }
-        let art = Art::Generated { style, title: &playlist.name, seed: &playlist.id, artwork: top_art };
+        let art = Art::Generated { drawn: super::drawn_cover::Drawn { style, hue: None }, title: &playlist.name, seed: &playlist.id, artwork: top_art };
         let preview = artwork::artwork(covers, art, Shape::Rounded(12.0), PREVIEW_SIZE, PREVIEW_SIZE)
             .stroke(if selected { 2.0 } else { 0.75 }, if selected { *ACCENT } else { Color::WHITE.with_alpha(0.08) });
         grid = grid.child(
@@ -1104,6 +1104,14 @@ fn style_label(style: CoverStyle) -> &'static str {
         CoverStyle::GradientBottom => "Title below",
         CoverStyle::Bloom => "Bloom",
         CoverStyle::Backdrop => "Backdrop",
+        CoverStyle::Aurora => "Aurora",
+        CoverStyle::Sunset => "Sunset",
+        CoverStyle::Hills => "Hills",
+        CoverStyle::Rings => "Rings",
+        CoverStyle::Bars => "Bars",
+        CoverStyle::Dots => "Dots",
+        CoverStyle::Vinyl => "Vinyl",
+        CoverStyle::Letter => "Letter",
     }
 }
 

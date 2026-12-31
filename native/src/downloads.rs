@@ -555,6 +555,12 @@ impl Downloads {
         }
     }
 
+    pub fn video_generation(&self, id: &str) -> Option<u64> {
+        let entries = self.entries.lock().unwrap();
+        let entry = entries.get(id)?;
+        matches!(entry.row.status, Status::Ready { .. }).then_some(entry.generation)
+    }
+
     pub fn video_progress(&self, id: &str, generation: u64, bytes: u64, total: Option<u64>, height: Option<u32>) {
         if let Some(entry) = self.entries.lock().unwrap().get_mut(id).filter(|e| e.generation == generation) {
             let now = Instant::now();

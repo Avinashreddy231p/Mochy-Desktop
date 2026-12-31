@@ -405,7 +405,7 @@ impl Shell {
             if animated_covers_enabled(&self.settings) {
                 self.backend.canvas(song.clone(), hq);
             }
-            if yt_video_enabled(&self.settings) {
+            if yt_video_enabled(&self.settings) || self.theme.is_youtube_video() {
                 self.backend.video_stream(song.clone(), hq);
             }
         }

@@ -49,6 +49,15 @@ struct YtUiState {
     last_pointer: Option<(f32, f32)>,
     cc_on: bool,
     cc_init: bool,
+    cc_menu_open: bool,
+    cc_style: u8, // 0 = Traditional, 1 = Kinetic (multi-size floating words)
+    custom_font_family: Option<std::sync::Arc<str>>,
+    custom_font_name: Option<String>,
+    custom_font_init: bool,
+    text_outline: bool,
+    text_outline_init: bool,
+    sub_size_pct: f32,
+    sub_size_init: bool,
     whole_fit: bool,
     fit_init: bool,
     queue_open: bool,
@@ -134,12 +143,62 @@ pub(super) fn draw(
         .and_then(|v| v.parse::<f32>().ok())
         .map(|p| (p / 100.0).clamp(0.0, 1.0))
         .unwrap_or(0.78);
-    let sub_size_scale = shell
+    // Load persisted custom subtitle font & outline preference once on startup
+    {
+        let (need_font_init, need_outline_init) = {
+            let st = ui.memory::<YtUiState>(id("yt-state"));
+            (!st.custom_font_init, !st.text_outline_init)
+        };
+        if need_outline_init {
+            let saved_outline = super::settings_prefs::pref_bool(&shell.settings, &["nowPlaying", "subtitleOutline"], false);
+            let st = ui.memory::<YtUiState>(id("yt-state"));
+            st.text_outline_init = true;
+            st.text_outline = saved_outline;
+        }
+        if need_font_init {
+            ui.memory::<YtUiState>(id("yt-state")).custom_font_init = true;
+            let saved = pref_str(&shell.settings, &["nowPlaying", "subtitleFontPath"], "").to_string();
+            if !saved.is_empty() {
+                let path = std::path::PathBuf::from(&saved);
+                if let Some(fam) = text_system.load_custom_font(&path) {
+                    let st = ui.memory::<YtUiState>(id("yt-state"));
+                    st.custom_font_family = Some(std::sync::Arc::from(fam.as_str()));
+                    st.custom_font_name = Some(fam);
+                }
+            }
+        }
+    }
+    // Load newly picked custom font file from the CC menu file picker
+    if let Some(path) = shell.yt_pending_font.take() {
+        if let Some(fam) = text_system.load_custom_font(&path) {
+            let st = ui.memory::<YtUiState>(id("yt-state"));
+            st.custom_font_family = Some(std::sync::Arc::from(fam.as_str()));
+            st.custom_font_name = Some(fam.clone());
+            set_pref(
+                &mut shell.settings,
+                &["nowPlaying", "subtitleFontPath"],
+                serde_json::json!(path.to_string_lossy().to_string()),
+            );
+            shell.backend.update_settings(shell.settings.clone());
+            shell.toast(format!("Loaded font: {fam}"));
+        } else {
+            shell.toast("Couldn't load font file.".to_string());
+        }
+    }
+    let sub_size_mod = shell
         .theme
         .setting("subtitleSize")
         .and_then(|v| v.parse::<f32>().ok())
-        .map(|p| (p / 100.0).clamp(0.7, 5.0))
-        .unwrap_or(1.0);
+        .map(|p| p.clamp(50.0, 500.0))
+        .unwrap_or(100.0);
+    let sub_size_scale = {
+        let st = ui.memory::<YtUiState>(id("yt-state"));
+        if !st.sub_size_init {
+            st.sub_size_init = true;
+            st.sub_size_pct = sub_size_mod;
+        }
+        (st.sub_size_pct / 100.0).clamp(0.5, 5.0)
+    };
     let mod_fit_default = shell.theme.setting("videoFit").map(|v| v != "fill").unwrap_or(true);
     let accent = shell.theme.accent(YT_RED);
 
@@ -160,8 +219,64 @@ pub(super) fn draw(
         shell.save_volume();
     }
     if ui.clicked(id("yt-cc")) {
+        let open = {
+            let st = ui.memory::<YtUiState>(id("yt-state"));
+            st.cc_menu_open = !st.cc_menu_open;
+            st.cc_menu_open
+        };
+        if open {
+            shell.yt_quality_open = false;
+            shell.yt_picker_open = false;
+        }
+    }
+    if ui.clicked(id("yt-cc-toggle")) {
         let st = ui.memory::<YtUiState>(id("yt-state"));
         st.cc_on = !st.cc_on;
+    }
+    if ui.clicked(id("yt-cc-style-0")) {
+        ui.memory::<YtUiState>(id("yt-state")).cc_style = 0;
+    }
+    if ui.clicked(id("yt-cc-style-1")) {
+        ui.memory::<YtUiState>(id("yt-state")).cc_style = 1;
+    }
+    if ui.clicked(id("yt-cc-minus")) {
+        let st = ui.memory::<YtUiState>(id("yt-state"));
+        let step = if st.sub_size_pct > 200.0 { 25.0 } else { 10.0 };
+        st.sub_size_pct = (st.sub_size_pct - step).clamp(50.0, 500.0);
+    }
+    if ui.clicked(id("yt-cc-plus")) {
+        let st = ui.memory::<YtUiState>(id("yt-state"));
+        let step = if st.sub_size_pct >= 200.0 { 25.0 } else { 10.0 };
+        st.sub_size_pct = (st.sub_size_pct + step).clamp(50.0, 500.0);
+    }
+    for (pi, pct) in [50.0_f32, 100.0, 150.0, 200.0, 300.0, 500.0].into_iter().enumerate() {
+        if ui.clicked(id_at("yt-cc-preset", pi)) {
+            ui.memory::<YtUiState>(id("yt-state")).sub_size_pct = pct;
+        }
+    }
+    if ui.clicked(id("yt-cc-lyrics-menu")) {
+        ui.memory::<YtUiState>(id("yt-state")).cc_menu_open = false;
+        super::lyrics_menu::open(shell, id("yt-cc"));
+    }
+    if ui.clicked(id("yt-cc-add-font")) {
+        shell.backend.pick_font();
+    }
+    if ui.clicked(id("yt-cc-reset-font")) {
+        let st = ui.memory::<YtUiState>(id("yt-state"));
+        st.custom_font_family = None;
+        st.custom_font_name = None;
+        set_pref(&mut shell.settings, &["nowPlaying", "subtitleFontPath"], serde_json::json!(""));
+        shell.backend.update_settings(shell.settings.clone());
+        shell.toast("Reset subtitle font to default.".to_string());
+    }
+    if ui.clicked(id("yt-cc-outline")) {
+        let next = {
+            let st = ui.memory::<YtUiState>(id("yt-state"));
+            st.text_outline = !st.text_outline;
+            st.text_outline
+        };
+        set_pref(&mut shell.settings, &["nowPlaying", "subtitleOutline"], serde_json::json!(next));
+        shell.backend.update_settings(shell.settings.clone());
     }
     if ui.clicked(id("yt-fit")) {
         let st = ui.memory::<YtUiState>(id("yt-state"));
@@ -170,16 +285,27 @@ pub(super) fn draw(
     if ui.clicked(id("yt-queue")) {
         let st = ui.memory::<YtUiState>(id("yt-state"));
         st.queue_open = !st.queue_open;
+        if st.queue_open {
+            st.right_tab = 0;
+            st.cc_menu_open = false;
+            st.page_scroll = 0.0;
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if ui.clicked(id("yt-mini")) {
+        shell.window_request = Some(super::WindowRequest::ToggleMiniPlayer);
     }
     if ui.clicked(id("yt-settings")) {
         shell.yt_quality_open = !shell.yt_quality_open;
         if shell.yt_quality_open {
             shell.yt_picker_open = false;
+            ui.memory::<YtUiState>(id("yt-state")).cc_menu_open = false;
         }
     }
     if ui.clicked(id("yt-scrim")) {
         shell.yt_quality_open = false;
         shell.yt_picker_open = false;
+        ui.memory::<YtUiState>(id("yt-state")).cc_menu_open = false;
         ui.blur();
     }
     if ui.clicked(id("yt-find")) {
@@ -211,6 +337,22 @@ pub(super) fn draw(
     }
     if ui.clicked(id("yt-pick-none")) {
         ui.memory::<YtUiState>(id("yt-state")).picker_choice = -2;
+    }
+    if ui.clicked(id("yt-pick-local")) {
+        if let Some(song) = shell.current.clone() {
+            let max_h = current_quality_max_h(shell);
+            save_link(shell, &song.id, None);
+            shell.request_yt_video(song, max_h);
+        }
+        shell.yt_picker_open = false;
+        ui.blur();
+    }
+    if ui.clicked(id("yt-pick-folder")) {
+        if let Some(song) = shell.current.clone() {
+            shell.backend.pick_local_video(song.id);
+        }
+        shell.yt_picker_open = false;
+        ui.blur();
     }
     if ui.clicked(id("yt-pick-save")) {
         let choice = ui.memory::<YtUiState>(id("yt-state")).picker_choice;
@@ -307,17 +449,20 @@ pub(super) fn draw(
     if ui.clicked(id("yt-watch-dl")) {
         if let Some(song) = shell.current.clone() {
             let dl_state = shell.backend.downloads.rows().into_iter().find(|d| d.song.id == song.id);
-            let already_busy_or_done = matches!(
-                dl_state.as_ref().map(|d| &d.status),
-                Some(crate::downloads::Status::Ready { .. })
-                    | Some(crate::downloads::Status::Downloading { .. })
-            );
-            if already_busy_or_done {
-                shell.full_open = false;
-                shell.show_downloads();
-            } else {
-                shell.backend.download_song(song, true);
-                shell.toast("Downloading song...".to_string());
+            match dl_state.as_ref().map(|d| (&d.status, &d.video_status)) {
+                Some((crate::downloads::Status::Ready { .. }, crate::downloads::VideoStatus::None | crate::downloads::VideoStatus::Failed(_))) => {
+                    shell.backend.download_video_only(song);
+                    shell.toast("Downloading video...".to_string());
+                }
+                Some((crate::downloads::Status::Ready { .. }, _))
+                | Some((crate::downloads::Status::Downloading { .. }, _)) => {
+                    shell.full_open = false;
+                    shell.show_downloads();
+                }
+                _ => {
+                    shell.backend.download_song(song, true);
+                    shell.toast("Downloading song...".to_string());
+                }
             }
         }
     }
@@ -338,7 +483,16 @@ pub(super) fn draw(
     let right_scroll_pos = ui.scroll_offset(id("yt-watch-right-scroll"));
     let q_scroll_pos = ui.scroll_offset(id("fpq-list"));
     let about_scroll_pos = ui.scroll_offset(id("yt-about-scroll"));
-    let can_scroll_page = !shell.yt_picker_open && !shell.yt_quality_open;
+    // Handle horizontal volume slider drag/release in bottom bar
+    if let Some(frac) = ui.scrub_fraction(id("yt-vol-slider")) {
+        shell.player.set_volume(frac.clamp(0.0, 1.0));
+    }
+    if ui.released_from(id("yt-vol-slider")) {
+        shell.save_volume();
+    }
+
+    let cc_menu_open = ui.memory::<YtUiState>(id("yt-state")).cc_menu_open;
+    let can_scroll_page = !shell.yt_picker_open && !shell.yt_quality_open && !cc_menu_open;
 
     let pointer = ui.input.pointer;
     let is_down = ui.input.down;
@@ -390,7 +544,7 @@ pub(super) fn draw(
             st.controls_shown = true;
             st.last_touch = time;
         }
-        if is_down || !shell.playing() || st.queue_open || st.page_scroll > 1.0 || shell.yt_quality_open || shell.yt_picker_open {
+        if is_down || !shell.playing() || st.queue_open || st.cc_menu_open || st.page_scroll > 1.0 || shell.yt_quality_open || shell.yt_picker_open {
             st.controls_shown = true;
             st.last_touch = time;
         } else if st.controls_shown && (time - st.last_touch) > CONTROLS_IDLE_SECS {
@@ -596,57 +750,249 @@ pub(super) fn draw(
         ui.render(scene, text_system, header_row, Rect::new(20.0, vy + 18.0, max_hw, 40.0));
     }
 
-    // 4. Right-side Queue drawer when Queue icon is toggled
+    // Compute floating Queue overlay geometry first so subtitles reserve its space & never overlap it
     let q_t = ui.flag(id("yt-queue-t"), queue_open, if anim { 0.28 } else { 0.0 });
-    if q_t > 0.002 {
-        let qw = (w * 0.34).clamp(280.0, 400.0);
-        let qx = w - qw * q_t;
-        let q_rect = Rect::new(qx, 0.0, qw, (h - 68.0).max(160.0));
-        scene.fill(q_rect, 0.0, Color::rgba(0.05, 0.05, 0.06, 0.90 * q_t));
-        let list = queue::view(shell, ui, s, 68.0, 24.0);
-        ui.render(scene, text_system, col().w_full().h_full().opacity(q_t).child(list), q_rect);
-    }
+    let qw = (w * 0.34).clamp(320.0, 420.0);
+    let qh = (h - 134.0).clamp(260.0, 620.0);
+    let qx = w - qw - 18.0;
+    let target_qy = (h - 70.0 - qh).max(58.0);
+    let qy = target_qy + (1.0 - q_t) * (h - target_qy + 24.0);
+    let q_rect = Rect::new(qx, qy, qw, qh);
+    let sub_right_edge = (w - EDGE_PAD - q_t * (qw + 20.0)).max(220.0);
 
-    // 5. Subtitle box right above the seek bar
+    // 4. Subtitle overlay right above the seek bar (Traditional box or Kinetic multi-size floating words)
+    // Drawn BEFORE the floating Queue card and strictly clipped/wrapped to the free space on the left.
+    let (cc_style, custom_font_fam, text_outline) = {
+        let st = ui.memory::<YtUiState>(id("yt-state"));
+        (st.cc_style, st.custom_font_family.clone(), st.text_outline)
+    };
     if cc_on {
         let now = shell.lyrics_clock();
         let sung = lyrics::sung_line(shell.shown_lyrics(), now);
         if let Some(idx) = sung {
             if let LyricsState::Found(l) = shell.shown_lyrics() {
                 if let Some(line) = l.lines.get(idx) {
-                    let font_sz = (21.0 * sub_size_scale).clamp(14.0, 96.0);
-                    let max_box_h = (h * 0.45).max(72.0);
-                    let box_h = (font_sz * 2.5 + 18.0).clamp(42.0, max_box_h);
-                    let lift = if controls_t > 0.01 { 62.0 } else { 20.0 };
-                    let line_w = (w - EDGE_PAD * 2.0).max(240.0);
-                    let y = vy + (h - box_h - lift).max(74.0);
-                    let pad_x = (font_sz * 0.52).clamp(10.0, 28.0);
-                    let pad_y = (font_sz * 0.20).clamp(4.0, 14.0);
-                    let sub_wrap = col()
-                        .w_full()
-                        .h_full()
-                        .justify_end()
-                        .align_center()
-                        .child(
-                            div()
-                                .max_w(line_w)
-                                .pad(pad_y, pad_x, pad_y, pad_x)
-                                .radius(6.0)
-                                .bg(Color::BLACK.with_alpha(sub_bg_alpha))
-                                .child(
-                                    text_raw(
-                                        line.text.clone(),
-                                        bold(font_sz, Color::WHITE)
-                                            .align(Align::Center)
-                                            .lines(3)
-                                            .tracking(-0.01),
-                                    ),
-                                ),
-                        );
-                    ui.render(scene, text_system, sub_wrap, Rect::new(EDGE_PAD, y, line_w, box_h));
+                    let lift = if controls_t > 0.01 { 72.0 } else { 28.0 };
+                    let top_pad = 64.0;
+                    let sub_avail_h = (h - lift - top_pad).max(110.0);
+                    let sub_clip = Rect::new(0.0, vy + top_pad - 6.0, sub_right_edge + 6.0, sub_avail_h + 12.0);
+                    scene.push_clip(sub_clip, 0.0);
+
+                    if cc_style == 1 {
+                        // Kinetic editorial style: no box, floating lower-left, lively spring pop-in animation,
+                        // auto-wrapped & auto-fitted so the FULL active lyric is ALWAYS visible on screen.
+                        if shell.playing() {
+                            ui.keep_moving();
+                        }
+                        let left_x = 32.0;
+                        let max_w = (sub_right_edge - left_x).max(180.0);
+                        let line_end = l
+                            .lines
+                            .get(idx + 1)
+                            .map(|n| n.time)
+                            .unwrap_or(line.time + 4.0)
+                            .max(line.time + 0.4);
+                        // Smooth line entrance (slides up 14px & fades in over first 0.24s)
+                        let line_in = ((now - line.time) / 0.24).clamp(0.0, 1.0) as f32;
+                        let line_ease = 1.0 - (1.0 - line_in).powi(3);
+                        let line_dy = (1.0 - line_ease) * 14.0;
+
+                        let (words_data, word_elapsed): (Vec<(String, usize)>, f32) = if !line.words.is_empty() {
+                            let active_wi = line
+                                .words
+                                .iter()
+                                .rposition(|wd| now >= wd.start - 0.06)
+                                .unwrap_or(0);
+                            let w_start = line.words.get(active_wi).map(|wd| wd.start).unwrap_or(line.time);
+                            let list = line
+                                .words
+                                .iter()
+                                .enumerate()
+                                .map(|(wi, wd)| {
+                                    let state = if wi < active_wi { 0 } else if wi == active_wi { 1 } else { 2 };
+                                    (wd.text.trim().to_string(), state)
+                                })
+                                .filter(|(t, _)| !t.is_empty())
+                                .collect();
+                            (list, (now - w_start).max(0.0) as f32)
+                        } else {
+                            let parts: Vec<&str> = line.text.split_whitespace().collect();
+                            let dur = (line_end - line.time).max(0.4);
+                            let frac = ((now - line.time) / dur).clamp(0.0, 0.999);
+                            let active_wi = if parts.is_empty() { 0 } else { (frac * parts.len() as f64) as usize };
+                            let w_start = if parts.is_empty() {
+                                line.time
+                            } else {
+                                line.time + (active_wi as f64 / parts.len() as f64) * dur
+                            };
+                            let list = parts
+                                .into_iter()
+                                .enumerate()
+                                .map(|(wi, p)| {
+                                    let state = if wi < active_wi { 0 } else if wi == active_wi { 1 } else { 2 };
+                                    (p.to_string(), state)
+                                })
+                                .collect();
+                            (list, (now - w_start).max(0.0) as f32)
+                        };
+                        // Snappy overshoot spring pop for the active word
+                        let wt_p = (word_elapsed / 0.28).clamp(0.0, 1.0);
+                        let pop_scale = 1.0 + 0.14 * (1.0 - wt_p).powi(2) * (wt_p * std::f32::consts::PI).sin() * 2.2;
+                        let lift_wave = -7.0 * (1.0 - (1.0 - (word_elapsed / 0.18).clamp(0.0, 1.0)).powi(3));
+
+                        let prev_text = idx
+                            .checked_sub(1)
+                            .and_then(|pi| l.lines.get(pi))
+                            .map(|pl| pl.text.trim().to_string())
+                            .filter(|t| !t.is_empty());
+
+                        // Auto-fit font size so every word + wrapped rows fit cleanly inside (max_w, sub_avail_h)
+                        let mut base_sz = (24.0 * sub_size_scale).clamp(14.0, 96.0);
+                        let mut wrapped_rows: Vec<Vec<(String, usize, f32)>> = Vec::new();
+                        let mut row_gap = (base_sz * 0.34).clamp(6.0, 24.0);
+                        let mut line_gap = (base_sz * 0.14).clamp(2.0, 12.0);
+                        let mut total_h = 0.0_f32;
+
+                        for _pass in 0..4 {
+                            let focal_sz = (base_sz * 1.48).clamp(18.0, 128.0);
+                            row_gap = (base_sz * 0.32).clamp(5.0, 22.0);
+                            line_gap = (base_sz * 0.14).clamp(2.0, 10.0);
+
+                            let prev_h = if let Some(ref pt) = prev_text {
+                                let mut pst = bold((base_sz * 0.86).clamp(13.0, 72.0), Color::WHITE.with_alpha(0.84))
+                                    .wrap(max_w)
+                                    .lines(2)
+                                    .tracking(-0.02);
+                                if let Some(ref fam) = custom_font_fam {
+                                    pst = pst.family(fam.clone());
+                                }
+                                text_system.measure(pt, &pst).1 + line_gap
+                            } else {
+                                0.0
+                            };
+
+                            wrapped_rows.clear();
+                            let mut cur_row: Vec<(String, usize, f32)> = Vec::new();
+                            let mut cur_w = 0.0_f32;
+                            let mut cur_h = 0.0_f32;
+                            let mut widest_word = 0.0_f32;
+                            total_h = prev_h;
+
+                            for &(ref wt, state) in &words_data {
+                                let fsz = if state == 1 { focal_sz } else { base_sz };
+                                let mut wst = bold(fsz, Color::WHITE).tracking(-0.025);
+                                if let Some(ref fam) = custom_font_fam {
+                                    wst = wst.family(fam.clone());
+                                }
+                                let (ww, wh) = text_system.measure(wt, &wst);
+                                widest_word = widest_word.max(ww);
+                                let needed = if cur_row.is_empty() { ww } else { row_gap + ww };
+                                if !cur_row.is_empty() && cur_w + needed > max_w {
+                                    total_h += cur_h + line_gap;
+                                    wrapped_rows.push(std::mem::take(&mut cur_row));
+                                    cur_w = ww;
+                                    cur_h = wh;
+                                } else {
+                                    cur_w += needed;
+                                    cur_h = cur_h.max(wh);
+                                }
+                                cur_row.push((wt.clone(), state, fsz));
+                            }
+                            if !cur_row.is_empty() {
+                                total_h += cur_h;
+                                wrapped_rows.push(cur_row);
+                            }
+
+                            let w_ratio = if widest_word > max_w { max_w / widest_word } else { 1.0 };
+                            let h_ratio = if total_h > sub_avail_h { sub_avail_h / total_h } else { 1.0 };
+                            let fit = w_ratio.min(h_ratio);
+                            if fit >= 0.96 || base_sz <= 14.5 {
+                                break;
+                            }
+                            base_sz = (base_sz * fit * 0.94).max(14.0);
+                        }
+
+                        let mut kinetic = col()
+                            .w_full()
+                            .h_full()
+                            .justify_end()
+                            .align_start()
+                            .gap(line_gap)
+                            .opacity(line_ease)
+                            .offset(0.0, line_dy);
+                        if let Some(pt) = prev_text {
+                            let mut pst = bold((base_sz * 0.86).clamp(13.0, 72.0), Color::WHITE.with_alpha(0.76))
+                                .lines(2)
+                                .tracking(-0.02);
+                            if let Some(ref fam) = custom_font_fam {
+                                pst = pst.family(fam.clone());
+                            }
+                            kinetic = kinetic.child(lyric_text(pt, pst, text_outline));
+                        }
+                        for rwords in wrapped_rows {
+                            let mut wrow = row().gap(row_gap).align_end();
+                            for (wt, state, fsz) in rwords {
+                                let alpha = match state {
+                                    1 => 1.0,
+                                    0 => 0.90,
+                                    _ => 0.38,
+                                };
+                                let mut wst = bold(fsz, Color::WHITE.with_alpha(alpha)).tracking(-0.025);
+                                if let Some(ref fam) = custom_font_fam {
+                                    wst = wst.family(fam.clone());
+                                }
+                                let mut word_el = lyric_text(wt, wst, text_outline);
+                                if state == 1 {
+                                    word_el = word_el.scale(pop_scale).offset(0.0, lift_wave);
+                                }
+                                wrow = wrow.child(word_el);
+                            }
+                            kinetic = kinetic.child(wrow);
+                        }
+
+                        let box_h = (total_h + 12.0).max(60.0).min(sub_avail_h);
+                        let y = vy + (h - box_h - lift).max(top_pad);
+                        ui.render(scene, text_system, kinetic, Rect::new(left_x, y, max_w, box_h));
+                    } else {
+                        let font_sz = (21.0 * sub_size_scale).clamp(14.0, 96.0);
+                        let max_box_h = sub_avail_h.min((h * 0.50).max(72.0));
+                        let box_h = (font_sz * 2.8 + 20.0).clamp(42.0, max_box_h);
+                        let t_lift = if controls_t > 0.01 { 62.0 } else { 20.0 };
+                        let line_w = (sub_right_edge - EDGE_PAD).max(200.0);
+                        let y = vy + (h - box_h - t_lift).max(top_pad);
+                        let pad_x = (font_sz * 0.52).clamp(10.0, 28.0);
+                        let pad_y = (font_sz * 0.20).clamp(4.0, 14.0);
+                        let mut tst = bold(font_sz, Color::WHITE)
+                            .align(Align::Center)
+                            .lines(4)
+                            .tracking(-0.01);
+                        if let Some(ref fam) = custom_font_fam {
+                            tst = tst.family(fam.clone());
+                        }
+                        let sub_wrap = col()
+                            .w_full()
+                            .h_full()
+                            .justify_end()
+                            .align_center()
+                            .child(
+                                div()
+                                    .max_w(line_w)
+                                    .pad(pad_y, pad_x, pad_y, pad_x)
+                                    .radius(6.0)
+                                    .bg(Color::BLACK.with_alpha(sub_bg_alpha))
+                                    .child(lyric_text(line.text.clone(), tst, text_outline)),
+                            );
+                        ui.render(scene, text_system, sub_wrap, Rect::new(EDGE_PAD, y, line_w, box_h));
+                    }
+                    scene.pop_clip();
                 }
             }
         }
+    }
+
+    // 5. Floating rounded [ Lyrics | Queue ] overlay card drawn ON TOP of video & subtitles
+    if q_t > 0.004 {
+        draw_right_panel_card(shell, ui, scene, text_system, q_rect, s, right_tab, q_t);
     }
 
     // 6. Full-width YouTube seek bar + single bottom control row (scrolls smoothly with the video)
@@ -687,7 +1033,54 @@ pub(super) fn draw(
             }
         }
 
-        let vol_icon = if shell.player.volume() <= 0.001 { "mute" } else { "volume" };
+        let vol = shell.player.volume().clamp(0.0, 1.0);
+        let vol_icon = if vol <= 0.001 { "mute" } else { "volume" };
+        let vol_pct_txt = format!("{}%", (vol * 100.0).round() as u32);
+        let vol_hover = hover(ui, id("yt-vol-slider"));
+        let vol_slider = row()
+            .gap(8.0)
+            .align_center()
+            .child(
+                div()
+                    .id(id("yt-vol-slider"))
+                    .w(88.0)
+                    .h(18.0)
+                    .center()
+                    .child(
+                        div()
+                            .w(88.0)
+                            .h(10.0)
+                            .radius(5.0)
+                            .bg(Color::WHITE.with_alpha(0.22 + 0.08 * vol_hover))
+                            .clip()
+                            .child(
+                                div()
+                                    .w((88.0 * vol).max(if vol > 0.0 { 6.0 } else { 0.0 }))
+                                    .h(10.0)
+                                    .radius(5.0)
+                                    .bg(Color::WHITE.with_alpha(0.92)),
+                            ),
+                    ),
+            )
+            .child_if(vol_hover > 0.05 || ui.scrub_fraction(id("yt-vol-slider")).is_some(), || {
+                text(vol_pct_txt, bold(11.0, Color::WHITE.with_alpha(0.88)))
+            });
+
+        let mute_h = hover(ui, id("yt-mute"));
+        let mute_btn = row()
+            .id(id("yt-mute"))
+            .size(28.0, 32.0)
+            .radius(14.0)
+            .center()
+            .bg(Color::WHITE.with_alpha(0.08 * mute_h))
+            .scale(bounce(ui, id("yt-mute"), 1.05, 0.90))
+            .child(icon(vol_icon, 16.0, *TEXT));
+        let vol_group = row()
+            .gap(0.0)
+            .align_center()
+            .child(mute_btn)
+            .child(vol_slider);
+
         let time_str = format!("{} / {}", clock(pos), clock(dur));
         let left = row()
             .gap(10.0)
@@ -702,7 +1095,7 @@ pub(super) fn draw(
                     .scale(bounce(ui, id("yt-play"), 1.05, 0.90))
                     .child(play_glyph(ui, id("yt-play"), shell.playing(), (14.0, 16.0), Color::WHITE)),
             )
-            .child(yt_icon_btn(ui, id("yt-mute"), vol_icon, false))
+            .child(vol_group)
             .child(text(time_str, font(12.5, Color::WHITE.with_alpha(0.92))));
 
         let has_video = shell.yt_video_image.is_some();
@@ -738,11 +1131,22 @@ pub(super) fn draw(
         let right = row()
             .gap(8.0)
             .align_center()
+            .child_if(shell.yt_video_offline && shell.yt_video_image.is_some(), || {
+                row()
+                    .h(20.0)
+                    .px(7.0)
+                    .radius(10.0)
+                    .center()
+                    .bg(Color::hex(0x1DB954).with_alpha(0.20))
+                    .stroke(1.0, Color::hex(0x1DB954).with_alpha(0.45))
+                    .child(text("OFFLINE", bold(9.0, Color::hex(0x7CFFB2)).tracking(0.06)))
+            })
             .child(yt_pill(ui, id("yt-find"), if has_video { "Wrong?" } else { "Find" }, shell.yt_picker_open))
             .child(yt_pill(ui, id("yt-fit"), if whole_fit { "Fit" } else { "Fill" }, whole_fit))
             .child(cc_btn)
             .child(settings_hd)
             .child(yt_icon_btn(ui, id("yt-queue"), "queue", queue_open))
+            .child(yt_icon_btn(ui, id("yt-mini"), "pip", false))
             .child(yt_icon_btn(ui, id("yt-fs"), "expand", shell.fullscreen))
             .child(yt_icon_btn(ui, id("yt-close-bottom"), "close", false));
 
@@ -771,15 +1175,353 @@ pub(super) fn draw(
         draw_watch_section(shell, ui, scene, text_system, w, h, watch_top, extra_scroll, s, right_tab, accent);
     }
 
-    // 8. Quality popup anchored above the Settings/HD gear
+    // 8. CC & Subtitles popup (50%-500% size + Lyrics sources & timing menu)
+    if cc_menu_open {
+        draw_cc_popup(shell, ui, scene, text_system, w, h, cc_on, accent);
+    }
+
+    // 9. Quality popup anchored above the Settings/HD gear
     if shell.yt_quality_open {
         draw_quality_popup(shell, ui, scene, text_system, w, h, accent);
     }
 
-    // 9. Select video search picker modal
+    // 10. Select video search picker modal
     if shell.yt_picker_open {
         draw_video_picker(shell, ui, scene, text_system, w, h, s, time);
     }
+}
+
+fn draw_cc_popup(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    scene: &mut Scene,
+    text_system: &mut TextSystem,
+    w: f32,
+    h: f32,
+    cc_on: bool,
+    accent: Color,
+) {
+    let full = Rect::new(0.0, 0.0, w, h);
+    ui.render(scene, text_system, div().id(id("yt-scrim")).w_full().h_full(), full);
+
+    let (cur_pct, cur_style, cur_font_name, cur_outline) = {
+        let st = ui.memory::<YtUiState>(id("yt-state"));
+        (
+            st.sub_size_pct.round().clamp(50.0, 500.0) as u32,
+            st.cc_style,
+            st.custom_font_name.clone(),
+            st.text_outline,
+        )
+    };
+    let pw = 296.0;
+    let ph = 418.0;
+    let px = (w - EDGE_PAD - pw - 118.0).clamp(16.0, (w - pw - 16.0).max(16.0));
+    let py = (h - BAR_H - 24.0 - ph).max(16.0);
+    let rect = Rect::new(px, py, pw, ph);
+
+    let style_row = row()
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .id(id("yt-cc-style-0"))
+                .grow(1.0)
+                .h(30.0)
+                .radius(9.0)
+                .center()
+                .bg(if cur_style == 0 { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.08 * hover(ui, id("yt-cc-style-0"))) })
+                .scale(bounce(ui, id("yt-cc-style-0"), 1.02, 0.96))
+                .child(text("Traditional", bold(11.5, if cur_style == 0 { Color::BLACK } else { Color::WHITE }))),
+        )
+        .child(
+            row()
+                .id(id("yt-cc-style-1"))
+                .grow(1.0)
+                .h(30.0)
+                .radius(9.0)
+                .center()
+                .bg(if cur_style == 1 { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.08 * hover(ui, id("yt-cc-style-1"))) })
+                .scale(bounce(ui, id("yt-cc-style-1"), 1.02, 0.96))
+                .child(text("Kinetic", bold(11.5, if cur_style == 1 { Color::BLACK } else { Color::WHITE }))),
+        );
+
+    let presets: [(&str, f32); 6] = [
+        ("50%", 50.0),
+        ("100%", 100.0),
+        ("150%", 150.0),
+        ("200%", 200.0),
+        ("300%", 300.0),
+        ("500%", 500.0),
+    ];
+    let mut preset_row = row().w_full().gap(5.0);
+    for (pi, (lbl, val)) in presets.into_iter().enumerate() {
+        let pid = id_at("yt-cc-preset", pi);
+        let active = cur_pct == val as u32;
+        let lit = hover(ui, pid);
+        preset_row = preset_row.child(
+            row()
+                .id(pid)
+                .grow(1.0)
+                .h(26.0)
+                .radius(8.0)
+                .center()
+                .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.08 * lit) })
+                .scale(bounce(ui, pid, 1.03, 0.95))
+                .child(text(lbl, bold(10.0, if active { Color::BLACK } else { Color::WHITE }))),
+        );
+    }
+
+    let toggle_h = hover(ui, id("yt-cc-toggle"));
+    let lyr_h = hover(ui, id("yt-cc-lyrics-menu"));
+
+    let card = col()
+        .id(id("yt-cc-card"))
+        .w_full()
+        .h_full()
+        .p(14.0)
+        .gap(12.0)
+        .radius(16.0)
+        .clip()
+        .bg(Color::rgba(0.08, 0.08, 0.10, 0.97))
+        .stroke(1.0, *BORDER_GLASS)
+        .shadow(18.0, 48.0, Color::BLACK.with_alpha(0.62))
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .align_center()
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(text("Subtitles & CC", bold(15.0, *TEXT)))
+                        .child(text(if cc_on { "Showing above seek bar" } else { "Hidden" }, font(11.0, *TEXT_SECONDARY))),
+                )
+                .child(
+                    row()
+                        .id(id("yt-cc-toggle"))
+                        .h(28.0)
+                        .px(12.0)
+                        .radius(14.0)
+                        .center()
+                        .bg(if cc_on { accent } else { Color::WHITE.with_alpha(0.12 + 0.08 * toggle_h) })
+                        .scale(bounce(ui, id("yt-cc-toggle"), 1.04, 0.95))
+                        .child(text(if cc_on { "On" } else { "Off" }, bold(11.5, Color::WHITE))),
+                ),
+        )
+        .child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.08)).no_shrink())
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(text("Style", bold(13.0, *TEXT)))
+                .child(style_row),
+        )
+        .child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.08)).no_shrink())
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .align_center()
+                        .child(text("Size", bold(13.0, *TEXT)))
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .align_center()
+                                .child(
+                                    row()
+                                        .id(id("yt-cc-minus"))
+                                        .size(26.0, 26.0)
+                                        .radius(13.0)
+                                        .center()
+                                        .bg(Color::WHITE.with_alpha(0.10 + 0.08 * hover(ui, id("yt-cc-minus"))))
+                                        .child(text("−", bold(14.0, Color::WHITE))),
+                                )
+                                .child(text(format!("{cur_pct}%"), bold(12.5, Color::WHITE)))
+                                .child(
+                                    row()
+                                        .id(id("yt-cc-plus"))
+                                        .size(26.0, 26.0)
+                                        .radius(13.0)
+                                        .center()
+                                        .bg(Color::WHITE.with_alpha(0.10 + 0.08 * hover(ui, id("yt-cc-plus"))))
+                                        .child(text("+", bold(14.0, Color::WHITE))),
+                                ),
+                        ),
+                )
+                .child(preset_row),
+        )
+        .child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.08)).no_shrink())
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .align_center()
+                        .child(text("Font", bold(13.0, *TEXT)))
+                        .child(
+                            text_raw(
+                                cur_font_name.clone().unwrap_or_else(|| "Inter (Default)".to_string()),
+                                font(11.0, *TEXT_SECONDARY).lines(1),
+                            ),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(6.0)
+                        .child(
+                            row()
+                                .id(id("yt-cc-add-font"))
+                                .grow(1.0)
+                                .h(30.0)
+                                .radius(9.0)
+                                .center()
+                                .bg(Color::WHITE.with_alpha(0.10 + 0.08 * hover(ui, id("yt-cc-add-font"))))
+                                .stroke(1.0, Color::WHITE.with_alpha(0.10))
+                                .scale(bounce(ui, id("yt-cc-add-font"), 1.02, 0.96))
+                                .child(text("Add font (.ttf/.otf)…", bold(11.5, Color::WHITE))),
+                        )
+                        .child_if(cur_font_name.is_some(), || {
+                            row()
+                                .id(id("yt-cc-reset-font"))
+                                .h(30.0)
+                                .px(12.0)
+                                .radius(9.0)
+                                .center()
+                                .bg(Color::WHITE.with_alpha(0.08 + 0.08 * hover(ui, id("yt-cc-reset-font"))))
+                                .scale(bounce(ui, id("yt-cc-reset-font"), 1.02, 0.96))
+                                .child(text("Reset", bold(11.5, Color::WHITE.with_alpha(0.85))))
+                        }),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .align_center()
+                        .child(text("Black border", bold(12.0, *TEXT)))
+                        .child(
+                            row()
+                                .id(id("yt-cc-outline"))
+                                .h(24.0)
+                                .px(12.0)
+                                .radius(12.0)
+                                .center()
+                                .bg(if cur_outline { accent } else { Color::WHITE.with_alpha(0.10 + 0.08 * hover(ui, id("yt-cc-outline"))) })
+                                .scale(bounce(ui, id("yt-cc-outline"), 1.04, 0.95))
+                                .child(text(if cur_outline { "On" } else { "Off" }, bold(11.0, Color::WHITE))),
+                        ),
+                ),
+        )
+        .child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.08)).no_shrink())
+        .child(
+            row()
+                .id(id("yt-cc-lyrics-menu"))
+                .w_full()
+                .h(38.0)
+                .px(12.0)
+                .radius(10.0)
+                .justify_between()
+                .align_center()
+                .bg(Color::WHITE.with_alpha(0.08 + 0.08 * lyr_h))
+                .stroke(1.0, Color::WHITE.with_alpha(0.10))
+                .scale(bounce(ui, id("yt-cc-lyrics-menu"), 1.01, 0.98))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .align_center()
+                        .child(icon("lyrics", 14.0, Color::WHITE))
+                        .child(text("Lyrics sources & timing", bold(12.5, Color::WHITE))),
+                )
+                .child(icon("chevron", 13.0, Color::WHITE.with_alpha(0.7))),
+        );
+
+    let _ = shell;
+    ui.render(scene, text_system, card, rect);
+}
+
+fn draw_right_panel_card(
+    shell: &mut Shell,
+    ui: &mut Ui,
+    scene: &mut Scene,
+    text_system: &mut TextSystem,
+    rect: Rect,
+    s: f32,
+    right_tab: u8,
+    alpha: f32,
+) {
+    scene.fill(rect, 16.0, Color::hex(0x111113).with_alpha(0.96 * alpha));
+    scene.stroke(rect, 16.0, 1.0, Color::WHITE.with_alpha(0.12 * alpha));
+
+    let header_h = 52.0;
+    let header_rect = Rect::new(rect.x, rect.y, rect.w, header_h);
+    let seg_switcher = row()
+        .p(3.0)
+        .gap(2.0)
+        .radius(18.0)
+        .bg(Color::WHITE.with_alpha(0.08))
+        .child(yt_seg_tab(ui, id("yt-rtab-lyrics"), "lyrics", "Lyrics", right_tab == 1))
+        .child(yt_seg_tab(ui, id("yt-rtab-queue"), "queue", "Queue", right_tab == 0));
+    let q_count = format!("{} songs", shell.queue.len());
+    let right_header = row()
+        .w_full()
+        .h(header_h)
+        .pad(0.0, 14.0, 0.0, 12.0)
+        .justify_between()
+        .align_center()
+        .opacity(alpha)
+        .child(seg_switcher)
+        .child(text(q_count, font(12.5, Color::WHITE.with_alpha(0.62))));
+    ui.render(scene, text_system, right_header, header_rect);
+    scene.fill(Rect::new(rect.x + 12.0, rect.y + header_h - 1.0, rect.w - 24.0, 1.0), 0.0, Color::WHITE.with_alpha(0.08 * alpha));
+
+    let rbody_rect = Rect::new(rect.x, rect.y + header_h, rect.w, (rect.h - header_h).max(1.0));
+    scene.push_clip(rbody_rect, 0.0);
+    if right_tab == 0 {
+        let q_view = queue::view(shell, ui, s, 0.0, 24.0);
+        ui.render(scene, text_system, col().w_full().h_full().opacity(alpha).pad(0.0, 4.0, 0.0, 14.0).child(q_view), rbody_rect);
+    } else {
+        let mut lyr_col = col().w_full().gap(6.0).pad(20.0, 16.0, 140.0, 16.0);
+        let mut active_lyric_idx: Option<usize> = None;
+        match shell.shown_lyrics() {
+            LyricsState::Found(l) if !l.lines.is_empty() => {
+                let now = shell.lyrics_clock();
+                active_lyric_idx = lyrics::sung_line(shell.shown_lyrics(), now);
+                for (li, line) in l.lines.iter().take(120).enumerate() {
+                    if line.text.trim().is_empty() {
+                        continue;
+                    }
+                    let is_active = active_lyric_idx == Some(li);
+                    let dist = active_lyric_idx.map(|a| li as i32 - a as i32).unwrap_or(1);
+                    let base_alpha = if is_active { 1.0 } else if dist < 0 { 0.24 } else if dist == 1 { 0.44 } else if dist == 2 { 0.34 } else { 0.22 };
+                    let me = id_at("yt-wlyr-line", li);
+                    let h_lit = hover(ui, me);
+                    lyr_col = lyr_col.child(
+                        div()
+                            .id(me)
+                            .w_full()
+                            .pad(6.0, 8.0, 6.0, 8.0)
+                            .radius(10.0)
+                            .bg(Color::WHITE.with_alpha(0.06 * h_lit))
+                            .child(text_raw(
+                                line.text.clone(),
+                                bold(if is_active { 22.0 } else { 19.0 }, Color::WHITE.with_alpha((base_alpha + 0.35 * h_lit).min(1.0))).tracking(-0.02),
+                            )),
+                    );
+                }
+            }
+            LyricsState::Finding => lyr_col = lyr_col.child(text("Finding lyrics...", font(14.5, *TEXT_SECONDARY))),
+            _ => lyr_col = lyr_col.child(text("No lyrics available for this song.", font(14.5, *TEXT_SECONDARY))),
+        }
+        ui.render(scene, text_system, col().w_full().h_full().opacity(alpha).scroll_y(id("yt-watch-right-scroll")).clip().child(lyr_col), rbody_rect);
+    }
+    scene.pop_clip();
 }
 
 fn draw_watch_section(
@@ -1018,16 +1760,24 @@ fn draw_watch_section(
     });
     let dl_id = id("yt-watch-dl");
     let dl_lit = hover(ui, dl_id);
-    let (dl_active, dl_done, dl_label) = match dl_row.as_ref().map(|d| &d.status) {
-        Some(crate::downloads::Status::Ready { .. }) => (false, true, String::new()),
-        Some(crate::downloads::Status::Downloading { bytes, total, .. }) => {
+    let (dl_active, dl_done, dl_needs_video, dl_label) = match dl_row.as_ref().map(|d| (&d.status, &d.video_status)) {
+        Some((crate::downloads::Status::Ready { .. }, crate::downloads::VideoStatus::Ready { .. })) => (false, true, false, String::new()),
+        Some((crate::downloads::Status::Ready { .. }, crate::downloads::VideoStatus::Downloading { bytes, total, .. })) => {
             let lbl = match total {
                 Some(t) if *t > 0 => format!("{}%", ((*bytes as f64 / *t as f64) * 100.0).round().clamp(0.0, 99.0) as u32),
                 _ => "…".to_string(),
             };
-            (true, false, lbl)
+            (true, false, false, lbl)
         }
-        _ => (false, false, String::new()),
+        Some((crate::downloads::Status::Ready { .. }, _)) => (false, false, true, String::new()),
+        Some((crate::downloads::Status::Downloading { bytes, total, .. }, _)) => {
+            let lbl = match total {
+                Some(t) if *t > 0 => format!("{}%", ((*bytes as f64 / *t as f64) * 100.0).round().clamp(0.0, 99.0) as u32),
+                _ => "…".to_string(),
+            };
+            (true, false, false, lbl)
+        }
+        _ => (false, false, false, String::new()),
     };
     let dl_circle_btn = row()
         .id(dl_id)
@@ -1035,14 +1785,14 @@ fn draw_watch_section(
         .no_shrink()
         .radius(19.0)
         .center()
-        .bg(if dl_active || dl_done {
+        .bg(if dl_active || dl_done || dl_needs_video {
             accent.with_alpha(0.14 + 0.08 * dl_lit)
         } else {
             Color::WHITE.with_alpha(0.08 + 0.08 * dl_lit)
         })
         .stroke(
             1.0,
-            if dl_active || dl_done {
+            if dl_active || dl_done || dl_needs_video {
                 accent.with_alpha(0.38)
             } else {
                 Color::WHITE.with_alpha(0.10)
@@ -1053,6 +1803,8 @@ fn draw_watch_section(
             text(dl_label, bold(9.5, accent))
         } else if dl_done {
             icon("check", 15.0, accent)
+        } else if dl_needs_video {
+            text("+VID", bold(8.5, accent))
         } else {
             icon("download", 15.0, Color::WHITE)
         });
@@ -1162,7 +1914,7 @@ fn draw_watch_section(
         }
         None => ("0".to_string(), "—".to_string(), "—".to_string()),
     };
-    let quality_val = match shell.yt_res_label {
+    let quality_base = match shell.yt_res_label {
         Some((_, rh)) if shell.stream_meta.as_ref().is_some_and(|m| !m.codec.trim().is_empty()) => {
             let codec = shell.stream_meta.as_ref().map(|m| m.codec.as_str()).unwrap_or("");
             format!("{rh}p · {codec}")
@@ -1174,6 +1926,11 @@ fn draw_watch_section(
             .map(|m| m.codec.clone())
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| "Audio".to_string()),
+    };
+    let quality_val = if shell.yt_video_offline && shell.yt_video_image.is_some() {
+        format!("{quality_base} · LOCAL")
+    } else {
+        quality_base
     };
     let album_plays_line = album_stat
         .as_ref()
@@ -1313,13 +2070,34 @@ fn draw_watch_section(
     };
     let src_h = hover(ui, id("yt-about-src"));
 
-    let services_row = row()
-        .w_full()
-        .gap(8.0)
-        .child(service_badge("S", "Spotify", Color::hex(0x1DB954), Color::BLACK))
-        .child(service_badge("YT", "YouTube", Color::hex(0xFF0033), Color::WHITE))
-        .child(service_badge("AM", "Apple", Color::hex(0xFA233B), Color::WHITE))
-        .child(service_badge("TD", "TIDAL", Color::hex(0x1E1E22), Color::WHITE));
+    // Wire clickable "Also available on" badges to real about.links URLs
+    use mochy_core::song_about::StoreKind;
+    let store_defs: [(StoreKind, &'static str, &'static str, Color, Color); 4] = [
+        (StoreKind::Spotify, "S", "Spotify", Color::hex(0x1DB954), Color::BLACK),
+        (StoreKind::YouTubeMusic, "YT", "YouTube", Color::hex(0xFF0033), Color::WHITE),
+        (StoreKind::AppleMusic, "AM", "Apple", Color::hex(0xFA233B), Color::WHITE),
+        (StoreKind::Tidal, "TD", "TIDAL", Color::hex(0x1E1E22), Color::WHITE),
+    ];
+    let q_enc = format!("{title_str} {artist_str}").replace(' ', "+");
+    let mut services_row = row().w_full().gap(8.0);
+    for (si, (kind, code, name, bg, fg)) in store_defs.into_iter().enumerate() {
+        let sid = id_at("yt-store-link", si);
+        let url = about
+            .links
+            .iter()
+            .find(|l| l.kind == kind)
+            .map(|l| l.url.clone())
+            .unwrap_or_else(|| match kind {
+                StoreKind::Spotify => format!("https://open.spotify.com/search/{q_enc}"),
+                StoreKind::YouTubeMusic => format!("https://music.youtube.com/search?q={q_enc}"),
+                StoreKind::AppleMusic => format!("https://music.apple.com/search?term={q_enc}"),
+                StoreKind::Tidal => format!("https://listen.tidal.com/search?q={q_enc}"),
+            });
+        if ui.clicked(sid) {
+            let _ = mochy_core::integrations::open_in_browser(&url);
+        }
+        services_row = services_row.child(service_badge(ui, sid, code, name, bg, fg));
+    }
 
     let details_right = col()
         .id(id("yt-details-card"))
@@ -1785,26 +2563,6 @@ fn draw_yt_more_like_this(
     scene.pop_clip();
 }
 
-fn bento_stat_tile<'a>(label: &'static str, value: String, sub: &'static str, dot_tint: Color) -> El<'a> {
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .p(13.0)
-        .gap(5.0)
-        .radius(14.0)
-        .bg(Color::hex(0x141416))
-        .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .child(
-            row()
-                .gap(6.0)
-                .align_center()
-                .child(div().size(5.0, 5.0).radius(2.5).bg(dot_tint).no_shrink())
-                .child(text(label, bold(10.0, Color::WHITE.with_alpha(0.50)).tracking(0.10))),
-        )
-        .child(text_raw(value, bold(20.0, Color::WHITE).lines(1)))
-        .child(text(sub, font(11.0, Color::WHITE.with_alpha(0.45)).lines(1)))
-}
-
 fn yt_watch_circle_btn<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool, tint: Color) -> El<'a> {
     let h = hover(ui, me);
     row()
@@ -1848,23 +2606,26 @@ fn pulse_tile<'a>(glyph: &'static str, label: &'static str, value: String) -> El
         )
 }
 
-fn service_badge<'a>(code: &'static str, name: &'static str, bg: Color, fg: Color) -> El<'a> {
+fn service_badge<'a>(ui: &mut Ui, me: Id, code: &'static str, name: &'static str, bg: Color, fg: Color) -> El<'a> {
+    let h = hover(ui, me);
     col()
+        .id(me)
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
         .align_center()
+        .scale(bounce(ui, me, 1.04, 0.94))
         .child(
             div()
                 .w_full()
                 .h(34.0)
                 .radius(9.0)
                 .center()
-                .bg(bg)
-                .stroke(1.0, Color::WHITE.with_alpha(0.08))
+                .bg(bg.with_alpha(0.90 + 0.10 * h))
+                .stroke(1.0, Color::WHITE.with_alpha(0.08 + 0.20 * h))
                 .child(text(code, bold(12.5, fg))),
         )
-        .child(text(name, font(10.0, Color::WHITE.with_alpha(0.58)).lines(1)))
+        .child(text(name, font(10.0, Color::WHITE.with_alpha(0.58 + 0.24 * h)).lines(1)))
 }
 
 fn detail_bullet<'a>(label: &'static str, value: String) -> El<'a> {
@@ -1891,48 +2652,6 @@ fn yt_seg_tab<'a>(ui: &mut Ui, me: Id, glyph: &'static str, label: &'static str,
         .scale(bounce(ui, me, 1.03, 0.96))
         .child(icon(glyph, 13.5, if active { Color::WHITE } else { Color::WHITE.with_alpha(0.68) }))
         .child(text(label, bold(12.5, if active { Color::WHITE } else { Color::WHITE.with_alpha(0.72) })))
-}
-
-fn yt_watch_pill<'a>(ui: &mut Ui, me: Id, glyph: &'static str, label: &'static str, active: bool, tint: Color) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .h(34.0)
-        .px(13.0)
-        .gap(7.0)
-        .radius(17.0)
-        .center()
-        .no_shrink()
-        .bg(Color::WHITE.with_alpha(if active { 0.18 } else { 0.10 + 0.08 * h }))
-        .scale(bounce(ui, me, 1.03, 0.95))
-        .child(icon(glyph, 14.0, if active { tint } else { Color::WHITE }))
-        .child(text(label, bold(12.5, Color::WHITE)))
-}
-
-fn yt_watch_icon_pill<'a>(ui: &mut Ui, me: Id, glyph: &'static str) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .size(34.0, 34.0)
-        .radius(17.0)
-        .center()
-        .no_shrink()
-        .bg(Color::WHITE.with_alpha(0.10 + 0.08 * h))
-        .scale(bounce(ui, me, 1.04, 0.94))
-        .child(icon(glyph, 15.0, Color::WHITE))
-}
-
-fn yt_sheet_tab<'a>(ui: &mut Ui, me: Id, label: String, active: bool) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .h(32.0)
-        .px(14.0)
-        .radius(16.0)
-        .center()
-        .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.10 + 0.08 * h) })
-        .scale(bounce(ui, me, 1.03, 0.96))
-        .child(text(label, bold(13.0, if active { Color::BLACK } else { Color::WHITE })))
 }
 
 fn draw_quality_popup(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, accent: Color) {
@@ -2077,10 +2796,92 @@ fn draw_video_picker(
         }
     }
 
+    let local_saved = shell
+        .current
+        .as_ref()
+        .and_then(|song| shell.backend.downloads.saved_video_stream(&song.id));
+
     let mut list = col()
         .w_full()
         .gap(8.0)
-        .pad(0.0, 10.0, 4.0, 0.0)
+        .pad(0.0, 10.0, 4.0, 0.0);
+
+    if let Some(ref local) = local_saved {
+        let sz = local
+            .content_length
+            .map(crate::backend::format_bytes)
+            .unwrap_or_else(|| "Saved".to_string());
+        let res = if local.height >= 2160 {
+            "4K".to_string()
+        } else if local.height >= 1440 {
+            "2K".to_string()
+        } else if local.height > 0 {
+            format!("{}p", local.height)
+        } else {
+            "Local".to_string()
+        };
+        let is_local_playing = shell.yt_video_offline && shell.yt_video_image.is_some();
+        let lh = hover(ui, id("yt-pick-local"));
+        let local_row = row()
+            .id(id("yt-pick-local"))
+            .w_full()
+            .no_shrink()
+            .p(12.0)
+            .gap(10.0)
+            .radius(12.0)
+            .align_center()
+            .justify_between()
+            .bg(Color::hex(0x1DB954).with_alpha(if is_local_playing { 0.18 } else { 0.10 + 0.06 * lh }))
+            .stroke(1.0, Color::hex(0x1DB954).with_alpha(if is_local_playing { 0.65 } else { 0.30 }))
+            .scale(bounce(ui, id("yt-pick-local"), 1.01, 0.98))
+            .child(
+                col()
+                    .grow(1.0)
+                    .gap(2.0)
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .align_center()
+                            .child(text("Local video (Downloaded)", bold(13.5, *TEXT)))
+                            .child(
+                                row()
+                                    .h(18.0)
+                                    .px(6.0)
+                                    .radius(9.0)
+                                    .center()
+                                    .bg(Color::hex(0x1DB954).with_alpha(0.28))
+                                    .child(text("LOCAL", bold(9.0, Color::hex(0x7CFFB2)))),
+                            ),
+                    )
+                    .child(text(format!("{res} · {sz} · Plays from disk"), font(11.5, *TEXT_SECONDARY))),
+            )
+            .child_if(is_local_playing, || icon("check", 16.0, Color::hex(0x7CFFB2)));
+        list = list.child(local_row);
+    }
+
+    let fh = hover(ui, id("yt-pick-folder"));
+    let folder_row = row()
+        .id(id("yt-pick-folder"))
+        .w_full()
+        .no_shrink()
+        .p(12.0)
+        .gap(10.0)
+        .radius(12.0)
+        .align_center()
+        .bg(Color::WHITE.with_alpha(0.06 + 0.08 * fh))
+        .stroke(1.0, Color::WHITE.with_alpha(0.10 + 0.14 * fh))
+        .scale(bounce(ui, id("yt-pick-folder"), 1.01, 0.98))
+        .child(icon("folder", 18.0, *TEXT))
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(text("From folder...", bold(13.5, *TEXT)))
+                .child(text("Choose an MP4 video file from your computer", font(11.5, *TEXT_SECONDARY))),
+        );
+
+    list = list
+        .child(folder_row)
         .child(choice_row(ui, id("yt-pick-auto"), "Automatic", "Find the matching music video automatically", cur_choice == -1))
         .child(choice_row(ui, id("yt-pick-none"), "None", "Don't show a video for this song", cur_choice == -2));
 
@@ -2209,6 +3010,26 @@ fn choice_row<'a>(ui: &mut Ui, me: Id, title: &'static str, detail: &'static str
                 .child(text(detail, font(11.5, *TEXT_SECONDARY))),
         )
         .child_if(picked, || icon("check", 16.0, Color::WHITE))
+}
+
+fn lyric_text<'a>(s: String, style: crate::gfx::TextStyle, outline: bool) -> El<'a> {
+    if !outline {
+        return text_raw(s, style);
+    }
+    let s_draw = s.clone();
+    crate::ui::text_paint(s, style, move |p, rect, styled| {
+        let d = (styled.size * 0.055).clamp(1.2, 3.6);
+        let alpha = (styled.color.a * 0.96).clamp(0.0, 1.0);
+        let border = styled.clone().color(Color::BLACK.with_alpha(alpha));
+        for &(dx, dy) in &[
+            (-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d),
+            (-d * 0.72, -d * 0.72), (d * 0.72, -d * 0.72),
+            (-d * 0.72, d * 0.72), (d * 0.72, d * 0.72),
+        ] {
+            p.scene.text(p.text, &s_draw, rect.x + dx, rect.y + dy, &border);
+        }
+        p.scene.text(p.text, &s_draw, rect.x, rect.y, styled);
+    })
 }
 
 fn yt_icon_btn<'a>(ui: &mut Ui, me: Id, glyph: &'static str, active: bool) -> El<'a> {

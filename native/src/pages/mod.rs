@@ -3,6 +3,8 @@
 pub mod album;
 pub mod artist;
 pub mod artwork;
+pub mod drawn_cover;
+pub mod profile_page;
 pub mod collection;
 pub mod downloads;
 pub mod hero;
