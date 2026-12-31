@@ -593,6 +593,25 @@ pub(crate) fn downloads_save_covers(s: &AppSettings) -> bool {
     pref_bool(s, &["downloads", "saveCovers"], true)
 }
 
+pub(crate) fn downloads_save_video(s: &AppSettings) -> bool {
+    pref_bool(s, &["downloads", "saveVideo"], false)
+}
+
+pub(crate) fn downloads_video_quality(s: &AppSettings) -> &str {
+    pref_str(s, &["downloads", "videoQuality"], "1080")
+}
+
+pub(crate) fn downloads_video_max_height(s: &AppSettings) -> u32 {
+    match downloads_video_quality(s) {
+        "2160" | "4k" | "4K" => 2160,
+        "1440" | "2k" | "2K" => 1440,
+        "1080" => 1080,
+        "720" => 720,
+        "480" => 480,
+        _ => 1080,
+    }
+}
+
 pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {

@@ -1684,6 +1684,22 @@ fn find_segment(segments: &[SidxSegment], secs: f64) -> usize {
 }
 
 async fn fetch_yt_range(http: &reqwest::Client, stream: &VideoStreamInfo, start: u64, end: u64) -> Option<Vec<u8>> {
+    if let Some(path) = stream.url.strip_prefix("file://") {
+        let path = path.to_string();
+        return tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut f = std::fs::File::open(path).ok()?;
+            f.seek(SeekFrom::Start(start)).ok()?;
+            let len = end.saturating_sub(start).saturating_add(1) as usize;
+            let mut buf = vec![0u8; len];
+            let n = f.read(&mut buf).ok()?;
+            buf.truncate(n);
+            (n > 0).then_some(buf)
+        })
+        .await
+        .ok()
+        .flatten();
+    }
     for _ in 0..2 {
         let mut req = http
             .get(&stream.url)

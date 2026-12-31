@@ -46,7 +46,7 @@ mod module_store_page;
 mod module_pages;
 mod module_motion;
 mod module_editor;
-mod settings_prefs;
+pub(crate) mod settings_prefs;
 mod playlist_form;
 mod sheet;
 mod sleep_timer;

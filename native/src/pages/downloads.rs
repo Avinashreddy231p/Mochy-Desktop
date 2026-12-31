@@ -356,7 +356,7 @@ pub(crate) fn content<'a>(
                     _ => String::new(),
                 };
                 let progress = if *bytes > 0 && *total == Some(*bytes) {
-                    tr_str("Finishing download…").into()
+                    format!("Audio · {}", tr_str("Finishing download…"))
                 } else if let Some(total) = total.filter(|total| *total > 0) {
                     let fraction = (*bytes as f64 / total as f64).clamp(0.0, 1.0) as f32;
                     details = details.child(
@@ -364,17 +364,57 @@ pub(crate) fn content<'a>(
                             .bg(Color::WHITE.with_alpha(0.15))
                             .child(div().w_pct(fraction).h_full().bg(*ACCENT)),
                     );
-                    format!("{} · {:.0}% · {} / {}{}{}", tr_str("Downloading"), (fraction * 100.0).floor(), size(*bytes), size(total), speed_txt, eta_txt)
+                    format!("Audio · {:.0}% · {} / {}{}{}", (fraction * 100.0).floor(), size(*bytes), size(total), speed_txt, eta_txt)
                 } else {
-                    format!("{} · {}{}", tr_str("Downloading"), size(*bytes), speed_txt)
+                    format!("Audio · {}{}", size(*bytes), speed_txt)
                 };
                 details = details.child(text(progress, font(12.0, *TEXT_SECONDARY)));
+                match &download.video_status {
+                    crate::downloads::VideoStatus::Downloading { bytes: vb, total: vt, speed_bps: vs, height } => {
+                        let q_lbl = match height {
+                            Some(h) if *h >= 2160 => "4K",
+                            Some(h) if *h >= 1440 => "2K",
+                            Some(h) if *h > 0 => "HD",
+                            _ => "",
+                        };
+                        let prefix = if q_lbl.is_empty() { "Video".to_string() } else { format!("Video {q_lbl}") };
+                        let vspeed = if *vs > 1024.0 { format!(" · {}/s", size(*vs as u64)) } else { String::new() };
+                        let veta = match (*vt, *vs) {
+                            (Some(t), sp) if t > *vb && sp > 1024.0 => format!(" · {}", format_eta(((t - *vb) as f64 / sp).ceil() as u64)),
+                            _ => String::new(),
+                        };
+                        let vtxt = if let Some(total) = vt.filter(|t| *t > 0) {
+                            let frac = (*vb as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                            details = details.child(
+                                div().w_full().h(4.0).radius(2.0).clip()
+                                    .bg(Color::WHITE.with_alpha(0.15))
+                                    .child(div().w_pct(frac).h_full().bg(Color::hex(0xFF3355))),
+                            );
+                            format!("{prefix} · {:.0}% · {} / {}{}{}", (frac * 100.0).floor(), size(*vb), size(total), vspeed, veta)
+                        } else {
+                            format!("{prefix} · {}{}", size(*vb), vspeed)
+                        };
+                        details = details.child(text(vtxt, font(11.5, *TEXT_SECONDARY)));
+                    }
+                    crate::downloads::VideoStatus::Ready { bytes: vb, height, .. } => {
+                        let res = if *height >= 2160 { "4K".to_string() } else if *height >= 1440 { "2K".to_string() } else if *height > 0 { format!("{height}p") } else { String::new() };
+                        details = details.child(text(format!("Video {res} · {} saved", size(*vb)), font(11.5, Color::hex(0x6EE7B7))));
+                    }
+                    crate::downloads::VideoStatus::Failed(msg) => {
+                        details = details.child(text(format!("Video: {msg}"), font(11.5, Color::hex(0xFF8282))));
+                    }
+                    crate::downloads::VideoStatus::None => {}
+                }
                 "Cancel"
             }
             Status::Ready { bytes } => {
                 let mut meta_parts = vec![size(*bytes)];
                 if let Some(dur) = download.duration.filter(|&d| d > 0.0) {
                     meta_parts.push(format_duration(dur));
+                }
+                if let crate::downloads::VideoStatus::Ready { bytes: vb, height, .. } = &download.video_status {
+                    let res = if *height >= 2160 { "4K".to_string() } else if *height >= 1440 { "2K".to_string() } else if *height > 0 { format!("{height}p") } else { "Saved".to_string() };
+                    meta_parts.push(format!("Video {res} ({})", size(*vb)));
                 }
                 meta_parts.push(tr_str(if download.has_lyrics { "Lyrics saved" } else { "No lyrics" }).into());
                 if download.has_about {

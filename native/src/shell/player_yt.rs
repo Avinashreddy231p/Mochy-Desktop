@@ -326,6 +326,7 @@ pub(super) fn draw(
     let scroll_dy = ui.input.wheel + ui.input.scroll_direct;
     let right_scroll_pos = ui.scroll_offset(id("yt-watch-right-scroll"));
     let q_scroll_pos = ui.scroll_offset(id("fpq-list"));
+    let about_scroll_pos = ui.scroll_offset(id("yt-about-scroll"));
     let can_scroll_page = !shell.yt_picker_open && !shell.yt_quality_open;
 
     let pointer = ui.input.pointer;
@@ -333,6 +334,10 @@ pub(super) fn draw(
     let right_w_est = if w >= 860.0 { (w * 0.39).clamp(340.0, 440.0) } else { 0.0 };
     let over_right_col = pointer.is_some_and(|(px, py)| {
         right_w_est > 0.0 && px >= (w - 24.0 - right_w_est) && py >= (h - 460.0).max(40.0)
+    });
+    let over_details_card = pointer.is_some_and(|(px, py)| {
+        ui.rect(id("yt-details-card"))
+            .is_some_and(|r| px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h)
     });
     let (cc_on, whole_fit, queue_open, page_scroll, right_tab, controls_wanted, flash) = {
         let st = ui.memory::<YtUiState>(id("yt-state"));
@@ -350,12 +355,14 @@ pub(super) fn draw(
             let content_bottom_at_base = (h - base_max_s).max(0.0) + 50.0 + col_h_est + 12.0 + 200.0 + 16.0;
             let max_extra = (content_bottom_at_base - h).max(0.0);
             let max_s = base_max_s + max_extra;
-            if scroll_dy > 0.0 && st.page_scroll < max_s && !over_right_col {
+            if scroll_dy > 0.0 && st.page_scroll < max_s && !over_right_col && !over_details_card {
                 st.page_scroll = (st.page_scroll + scroll_dy).min(max_s);
             } else if scroll_dy > 0.0 && st.page_scroll <= 1.0 {
                 st.page_scroll = (st.page_scroll + scroll_dy).min(max_s);
             } else if scroll_dy < 0.0 && st.page_scroll > 0.0 {
-                let can_scroll_up = if !over_right_col {
+                let can_scroll_up = if over_details_card {
+                    about_scroll_pos <= 1.0
+                } else if !over_right_col {
                     true
                 } else if st.right_tab == 0 {
                     q_scroll_pos <= 1.0
@@ -404,6 +411,7 @@ pub(super) fn draw(
             if need_about {
                 shell.song_about.prepare(&song);
                 shell.backend.song_about(song);
+                ui.scroll_to(id("yt-about-scroll"), 0.0);
             }
         }
     }
@@ -1259,6 +1267,7 @@ fn draw_watch_section(
         .child(service_badge("TD", "TIDAL", Color::hex(0x1E1E22), Color::WHITE));
 
     let details_right = col()
+        .id(id("yt-details-card"))
         .w(details_w)
         .no_shrink()
         .h_full()
@@ -1273,12 +1282,13 @@ fn draw_watch_section(
                 .grow(1.0)
                 .min_h(0.0)
                 .gap(12.0)
-                .pad(0.0, 0.0, 6.0, 0.0)
+                .pad(2.0, 8.0, 12.0, 0.0)
                 .scroll_y(id("yt-about-scroll"))
                 .clip()
                 .child(
                     col()
                         .w_full()
+                        .no_shrink()
                         .gap(8.0)
                         .child(text("General Information", bold(14.0, Color::WHITE)))
                         .child(info_rows),
@@ -1287,6 +1297,7 @@ fn draw_watch_section(
                 .child(
                     col()
                         .w_full()
+                        .no_shrink()
                         .gap(6.0)
                         .child(
                             row()
@@ -1314,19 +1325,21 @@ fn draw_watch_section(
                 .child(
                     col()
                         .w_full()
+                        .no_shrink()
                         .gap(8.0)
                         .child(text("Also available on", bold(13.0, Color::WHITE)))
                         .child(services_row),
                 ),
         );
 
+    // General Information on LEFT, Song pulse on RIGHT
     let bottom_bento = row()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .gap(12.0)
-        .child(pulse_card)
-        .child(details_right);
+        .child(details_right)
+        .child(pulse_card);
 
     let left_col = col()
         .id(id("yt-left-natural"))

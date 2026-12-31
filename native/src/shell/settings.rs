@@ -1712,9 +1712,12 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a
     let dl_include = crate::shell::settings_prefs::include_downloads_in_local(&shell.settings);
     let dl_lyrics = crate::shell::settings_prefs::downloads_save_lyrics(&shell.settings);
     let dl_covers = crate::shell::settings_prefs::downloads_save_covers(&shell.settings);
+    let dl_video = crate::shell::settings_prefs::downloads_save_video(&shell.settings);
+    let dl_vid_q = crate::shell::settings_prefs::downloads_video_quality(&shell.settings).to_string();
     let (r_inc, f_inc) = toggle_row(ui, id("st-dl-include"), Some("music"), "Include downloads in Local music", dl_include);
     let (r_lyr, f_lyr) = toggle_row(ui, id("st-dl-lyrics"), Some("lyrics"), "Save lyrics with downloads", dl_lyrics);
     let (r_cov, f_cov) = toggle_row(ui, id("st-dl-covers"), Some("image"), "Save covers with downloads", dl_covers);
+    let (r_vid, f_vid) = toggle_row(ui, id("st-dl-video"), Some("play"), "Download video along with song", dl_video);
     if f_inc {
         set_pref(&mut shell.settings, &["downloads", "includeInLocal"], json!(!dl_include));
         *dirty = true;
@@ -1726,6 +1729,26 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a
     if f_cov {
         set_pref(&mut shell.settings, &["downloads", "saveCovers"], json!(!dl_covers));
         *dirty = true;
+    }
+    if f_vid {
+        set_pref(&mut shell.settings, &["downloads", "saveVideo"], json!(!dl_video));
+        *dirty = true;
+    }
+    const VID_QUALITIES: [(&str, &str); 5] = [
+        ("2160", "4K"),
+        ("1440", "2K"),
+        ("1080", "1080p"),
+        ("720", "720p"),
+        ("480", "480p"),
+    ];
+    let mut vid_q_row = row().w_full().wrap().gap(6.0);
+    for (qi, (key, label)) in VID_QUALITIES.iter().enumerate() {
+        let qid = id_at("st-dl-vid-q", qi);
+        if ui.clicked(qid) {
+            set_pref(&mut shell.settings, &["downloads", "videoQuality"], json!(*key));
+            *dirty = true;
+        }
+        vid_q_row = vid_q_row.child(action_pill(ui, qid, *label, false, dl_vid_q == *key));
     }
 
     let dl_rows = shell.backend.downloads.rows();
@@ -1774,12 +1797,27 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a
                 .child_if(custom_dir.is_some(), || action_pill(ui, id("st-dl-reset"), "Reset default", false, false)),
         );
 
-    let dl_toggles = card_group()
+    let mut dl_toggles = card_group()
         .child(r_inc)
         .child(row_divider())
         .child(r_lyr)
         .child(row_divider())
-        .child(r_cov);
+        .child(r_cov)
+        .child(row_divider())
+        .child(r_vid);
+    if dl_video {
+        dl_toggles = dl_toggles
+            .child(row_divider())
+            .child(
+                col()
+                    .w_full()
+                    .pad(12.0, 16.0, 14.0, 16.0)
+                    .gap(8.0)
+                    .child(text("Video download quality", bold(13.5, *TEXT)))
+                    .child(text("Falls back to highest available quality if your selection isn't available.", font(11.5, *TEXT_SECONDARY)))
+                    .child(vid_q_row),
+            );
+    }
 
     col()
         .w_full()

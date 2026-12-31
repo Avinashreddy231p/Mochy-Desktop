@@ -931,14 +931,62 @@ impl Backend {
                                 Request::DownloadSong { song, high_quality } => {
                                     let song = downloads::original_song(song);
                                     if let Some((generation, cancelled)) = downloads.begin(song.clone()) {
+                                        let app_settings = library.get_settings().await;
+                                        let save_video = crate::shell::settings_prefs::downloads_save_video(&app_settings);
+                                        let vid_max_h = crate::shell::settings_prefs::downloads_video_max_height(&app_settings);
+                                        let saved_vid_link = app_settings
+                                            .prefs
+                                            .pointer(&format!("/nowPlaying/videoLinks/{}", song.id))
+                                            .and_then(|v| v.as_str())
+                                            .map(str::to_string);
+                                        let vid_year = year_cache
+                                            .look_up(&innertube.http, &[(song.id.clone(), song.artist_names(), song.title.clone())])
+                                            .await
+                                            .get(&song.id)
+                                            .map(|y| y.to_string());
                                         wake();
+                                        let dl_ref = &downloads;
+                                        let it_ref = &innertube;
+                                        let wake_ref = &wake;
+                                        let song_ref = &song;
                                         let done = tokio::select! {
                                             _ = cancelled => None,
                                             result = async {
                                                 let _permit = download_gate.acquire().await.map_err(|e| e.to_string())?;
-                                                let lyrics = usual_lyrics(&song, &innertube, &lyrics, &library, &mods, false);
-                                                let cover = download_song_cover(&innertube, &song, &cover_gate);
-                                                save_download(&innertube, &downloads, &monochrome, &mods, &outgoing, &song, generation, high_quality, &wake, lyrics, cover).await
+                                                let lyrics = usual_lyrics(song_ref, it_ref, &lyrics, &library, &mods, false);
+                                                let cover = download_song_cover(it_ref, song_ref, &cover_gate);
+                                                let video_fut = async {
+                                                    if !save_video {
+                                                        return None;
+                                                    }
+                                                    if saved_vid_link.as_deref() == Some("none") {
+                                                        return None;
+                                                    }
+                                                    download_linked_video(
+                                                        it_ref,
+                                                        dl_ref,
+                                                        song_ref,
+                                                        generation,
+                                                        saved_vid_link.as_deref(),
+                                                        vid_max_h,
+                                                        vid_year.as_deref(),
+                                                        wake_ref,
+                                                    )
+                                                    .await
+                                                };
+                                                let (audio_res, video_done) = tokio::join!(
+                                                    save_download(it_ref, dl_ref, &monochrome, &mods, &outgoing, song_ref, generation, high_quality, wake_ref, lyrics, cover),
+                                                    video_fut,
+                                                );
+                                                if audio_res.is_ok() {
+                                                    if let Some(staged) = video_done {
+                                                        commit_linked_video(dl_ref, &song_ref.id, generation, staged);
+                                                        wake_ref();
+                                                    }
+                                                } else if let Some(staged) = video_done {
+                                                    let _ = std::fs::remove_file(staged.tmp_path);
+                                                }
+                                                audio_res
                                             } => Some(result),
                                         };
                                         if let Some(Err(error)) = done {
@@ -1961,6 +2009,9 @@ impl Backend {
                                 }
                                 Request::VideoStreamCapped { song, max_height } => {
                                     let song_id = song.id.clone();
+                                    if let Some(local) = downloads.saved_video_stream(&song_id) {
+                                        return Ok(Some(Reply::VideoStream { song_id, stream: Some(local) }));
+                                    }
                                     let vid = innertube.find_music_video_id(&song).await;
                                     let stream = match vid {
                                         Some(v) => mochy_core::youtube::flow_ladder::resolve_video_stream(&innertube, &v, max_height).await.ok(),
@@ -1969,6 +2020,9 @@ impl Backend {
                                     Some(Reply::VideoStream { song_id, stream })
                                 }
                                 Request::VideoStreamForId { song_id, video_id, max_height } => {
+                                    if let Some(local) = downloads.saved_video_stream(&song_id) {
+                                        return Ok(Some(Reply::VideoStream { song_id, stream: Some(local) }));
+                                    }
                                     let stream = mochy_core::youtube::flow_ladder::resolve_video_stream(&innertube, &video_id, max_height).await.ok();
                                     Some(Reply::VideoStream { song_id, stream })
                                 }
@@ -4478,6 +4532,147 @@ async fn download_cover(innertube: &InnerTube, url: &str, gate: &tokio::sync::Se
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&art).ok()?;
         Some(jpeg)
     }).await.ok()?
+}
+
+struct StagedVideo {
+    tmp_path: PathBuf,
+    file_name: String,
+    info: mochy_core::youtube::models::VideoStreamInfo,
+    bytes: u64,
+}
+
+fn commit_linked_video(downloads: &Downloads, song_id: &str, generation: u64, staged: StagedVideo) {
+    let track_dir = downloads.track_dir(song_id);
+    if std::fs::create_dir_all(&track_dir).is_err() {
+        let _ = std::fs::remove_file(&staged.tmp_path);
+        downloads.video_failed(song_id, generation, "Couldn't create video folder.".into());
+        return;
+    }
+    let dest_path = track_dir.join(&staged.file_name);
+    if std::fs::rename(&staged.tmp_path, &dest_path).is_err() {
+        if std::fs::copy(&staged.tmp_path, &dest_path).is_err() {
+            let _ = std::fs::remove_file(&staged.tmp_path);
+            downloads.video_failed(song_id, generation, "Couldn't save video file.".into());
+            return;
+        }
+        let _ = std::fs::remove_file(&staged.tmp_path);
+    }
+    let meta = serde_json::json!({
+        "fileName": staged.file_name,
+        "videoId": staged.info.video_id,
+        "width": staged.info.width,
+        "height": staged.info.height,
+        "fps": staged.info.fps,
+        "initStart": staged.info.init_range.map(|r| r.0),
+        "initEnd": staged.info.init_range.map(|r| r.1),
+        "indexStart": staged.info.index_range.map(|r| r.0),
+        "indexEnd": staged.info.index_range.map(|r| r.1),
+        "bytes": staged.bytes,
+        "duration": staged.info.duration,
+    });
+    if let Ok(encoded) = serde_json::to_vec(&meta) {
+        let _ = std::fs::write(track_dir.join("video.json"), encoded);
+    }
+    downloads.video_ready(song_id, generation, staged.file_name, staged.bytes, staged.info.width, staged.info.height);
+}
+
+async fn download_linked_video(
+    innertube: &InnerTube,
+    downloads: &Downloads,
+    song: &SongItem,
+    generation: u64,
+    saved_link: Option<&str>,
+    max_height: u32,
+    year: Option<&str>,
+    wake: &Wake,
+) -> Option<StagedVideo> {
+    downloads.video_progress(&song.id, generation, 0, None, None);
+    wake();
+    let vid = match saved_link.filter(|v| !v.is_empty() && *v != "none") {
+        Some(v) => Some(v.to_string()),
+        None => innertube.find_music_video_id(song).await,
+    };
+    let Some(vid) = vid else {
+        downloads.video_failed(&song.id, generation, "No linked video found.".into());
+        wake();
+        return None;
+    };
+    // Fallback ladder from selected max quality down through highest available
+    let tiers = [2160u32, 1440, 1080, 720, 480];
+    let mut chosen = None;
+    for tier in tiers {
+        if tier > max_height {
+            continue;
+        }
+        if let Ok(info) = mochy_core::youtube::flow_ladder::resolve_video_stream(innertube, &vid, tier).await {
+            chosen = Some(info);
+            break;
+        }
+    }
+    let Some(info) = chosen else {
+        downloads.video_failed(&song.id, generation, "Couldn't resolve a playable video stream.".into());
+        wake();
+        return None;
+    };
+    let height = (info.height > 0).then_some(info.height);
+    downloads.video_progress(&song.id, generation, 0, info.content_length, height);
+    wake();
+
+    let file_name = downloads::video_file_name(song, year);
+    let _ = std::fs::create_dir_all(downloads.root());
+    let tmp_path = downloads.root().join(format!(".video-tmp-{}-{generation}.mp4.part", std::process::id()));
+    let mut file = match std::fs::File::create(&tmp_path) {
+        Ok(f) => f,
+        Err(_) => {
+            downloads.video_failed(&song.id, generation, "Couldn't create video file.".into());
+            wake();
+            return None;
+        }
+    };
+    let mut req = innertube.http.get(&info.url);
+    for (k, v) in &info.headers {
+        req = req.header(k, v);
+    }
+    let Ok(mut resp) = req.send().await.and_then(|r| r.error_for_status()) else {
+        let _ = std::fs::remove_file(&tmp_path);
+        downloads.video_failed(&song.id, generation, "Video download failed.".into());
+        wake();
+        return None;
+    };
+    let total = info.content_length.or_else(|| resp.content_length());
+    let mut bytes = 0u64;
+    let mut last_tick = std::time::Instant::now();
+    use std::io::Write;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if file.write_all(&chunk).is_err() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    downloads.video_failed(&song.id, generation, "Couldn't write video file.".into());
+                    wake();
+                    return None;
+                }
+                bytes += chunk.len() as u64;
+                if last_tick.elapsed() >= std::time::Duration::from_millis(150) {
+                    downloads.video_progress(&song.id, generation, bytes, total, height);
+                    wake();
+                    last_tick = std::time::Instant::now();
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                downloads.video_failed(&song.id, generation, "Video stream interrupted.".into());
+                wake();
+                return None;
+            }
+        }
+    }
+    let _ = file.sync_all();
+    drop(file);
+    downloads.video_progress(&song.id, generation, bytes, Some(bytes), height);
+    wake();
+    Some(StagedVideo { tmp_path, file_name, info, bytes })
 }
 
 async fn download_song_cover(innertube: &InnerTube, song: &SongItem, gate: &tokio::sync::Semaphore) -> Option<Vec<u8>> {

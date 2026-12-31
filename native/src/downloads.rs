@@ -22,9 +22,18 @@ pub(crate) enum Status {
 }
 
 #[derive(Clone)]
+pub(crate) enum VideoStatus {
+    None,
+    Downloading { bytes: u64, total: Option<u64>, speed_bps: f64, height: Option<u32> },
+    Ready { bytes: u64, file_name: String, width: u32, height: u32 },
+    Failed(String),
+}
+
+#[derive(Clone)]
 pub(crate) struct Download {
     pub song: SongItem,
     pub status: Status,
+    pub video_status: VideoStatus,
     pub has_lyrics: bool,
     pub has_about: bool,
     pub cover_file: Option<String>,
@@ -98,6 +107,8 @@ struct Entry {
     cancel: Option<oneshot::Sender<()>>,
     last_bytes: u64,
     last_tick: Instant,
+    last_video_bytes: u64,
+    last_video_tick: Instant,
 }
 
 pub(crate) struct Downloads {
@@ -220,6 +231,7 @@ impl Downloads {
                 let has_lyrics = read_lyrics(&path).is_some();
                 let has_about = path.join("about.json").is_file();
                 let cover_file = saved_cover(path.join("cover.jpg"));
+                let video_status = load_video_status(&path);
                 let downloaded_at = meta["downloadedAt"].as_u64().or_else(|| {
                     file.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64)
                 });
@@ -227,6 +239,7 @@ impl Downloads {
                     row: Download {
                         song,
                         status: Status::Ready { bytes },
+                        video_status,
                         has_lyrics,
                         has_about,
                         cover_file,
@@ -240,6 +253,8 @@ impl Downloads {
                     cancel: None,
                     last_bytes: bytes,
                     last_tick: Instant::now(),
+                    last_video_bytes: 0,
+                    last_video_tick: Instant::now(),
                 });
             }
         }
@@ -456,6 +471,7 @@ impl Downloads {
             row: Download {
                 song,
                 status: Status::Downloading { bytes: 0, total: None, speed_bps: 0.0 },
+                video_status: VideoStatus::None,
                 has_lyrics: false,
                 has_about: false,
                 cover_file: None,
@@ -469,6 +485,8 @@ impl Downloads {
             cancel: Some(cancel),
             last_bytes: 0,
             last_tick: Instant::now(),
+            last_video_bytes: 0,
+            last_video_tick: Instant::now(),
         });
         Some((generation, receiver))
     }
@@ -535,6 +553,69 @@ impl Downloads {
             entry.row.status = Status::Failed(message);
             entry.cancel = None;
         }
+    }
+
+    pub fn video_progress(&self, id: &str, generation: u64, bytes: u64, total: Option<u64>, height: Option<u32>) {
+        if let Some(entry) = self.entries.lock().unwrap().get_mut(id).filter(|e| e.generation == generation) {
+            let now = Instant::now();
+            let dt = now.duration_since(entry.last_video_tick).as_secs_f64();
+            let prev_speed = match entry.row.video_status {
+                VideoStatus::Downloading { speed_bps, .. } => speed_bps,
+                _ => 0.0,
+            };
+            let speed_bps = if dt >= 0.12 && bytes >= entry.last_video_bytes {
+                let instant = (bytes - entry.last_video_bytes) as f64 / dt;
+                entry.last_video_bytes = bytes;
+                entry.last_video_tick = now;
+                if prev_speed <= 0.0 { instant } else { prev_speed * 0.65 + instant * 0.35 }
+            } else {
+                prev_speed
+            };
+            entry.row.video_status = VideoStatus::Downloading { bytes, total, speed_bps, height };
+        }
+    }
+
+    pub fn video_ready(&self, id: &str, generation: u64, file_name: String, bytes: u64, width: u32, height: u32) {
+        if let Some(entry) = self.entries.lock().unwrap().get_mut(id).filter(|e| e.generation == generation) {
+            entry.row.video_status = VideoStatus::Ready { bytes, file_name, width, height };
+        }
+    }
+
+    pub fn video_failed(&self, id: &str, generation: u64, message: String) {
+        if let Some(entry) = self.entries.lock().unwrap().get_mut(id).filter(|e| e.generation == generation) {
+            entry.row.video_status = VideoStatus::Failed(message);
+        }
+    }
+
+    pub fn saved_video_stream(&self, song_id: &str) -> Option<mochy_core::youtube::models::VideoStreamInfo> {
+        let dir = self.track_dir(song_id);
+        let data = fs::read(dir.join("video.json")).ok()?;
+        let meta: serde_json::Value = serde_json::from_slice(&data).ok()?;
+        let file_name = meta["fileName"].as_str()?;
+        let path = dir.join(file_name);
+        if !path.is_file() {
+            return None;
+        }
+        let init_range = match (meta["initStart"].as_u64(), meta["initEnd"].as_u64()) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        };
+        let index_range = match (meta["indexStart"].as_u64(), meta["indexEnd"].as_u64()) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => None,
+        };
+        Some(mochy_core::youtube::models::VideoStreamInfo {
+            video_id: meta["videoId"].as_str().unwrap_or(song_id).to_string(),
+            url: format!("file://{}", path.to_string_lossy()),
+            width: meta["width"].as_u64().unwrap_or(0) as u32,
+            height: meta["height"].as_u64().unwrap_or(0) as u32,
+            fps: meta["fps"].as_u64().unwrap_or(30) as u32,
+            init_range,
+            index_range,
+            content_length: fs::metadata(&path).ok().map(|m| m.len()),
+            duration: meta["duration"].as_f64(),
+            headers: std::collections::HashMap::new(),
+        })
     }
 
     pub fn commit(&self, song: &SongItem, generation: u64, pending: &Pending, meta: &StreamMeta, duration: Option<f64>, bytes: u64) -> io::Result<()> {
@@ -662,6 +743,53 @@ pub(crate) fn ext_for(mime: Option<&str>, codec: Option<&str>) -> &'static str {
         "wav"
     } else {
         "m4a"
+    }
+}
+
+pub(crate) fn video_file_name(song: &SongItem, year: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let title = song.title.trim();
+    if !title.is_empty() {
+        parts.push(title.to_string());
+    }
+    if let Some(alb) = song.album.as_ref().map(|a| a.name.trim()).filter(|s| !s.is_empty()) {
+        parts.push(alb.to_string());
+    }
+    let artist = song.artist_names();
+    let artist = artist.trim();
+    if !artist.is_empty() {
+        parts.push(artist.to_string());
+    }
+    if let Some(yr) = year.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(yr.to_string());
+    }
+    let joined = if parts.is_empty() { "video".to_string() } else { parts.join(" - ") };
+    let stem = safe_file_stem(&joined);
+    format!("{stem}.mp4")
+}
+
+fn load_video_status(dir: &Path) -> VideoStatus {
+    let Ok(data) = fs::read(dir.join("video.json")) else {
+        return VideoStatus::None;
+    };
+    let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&data) else {
+        return VideoStatus::None;
+    };
+    let Some(file_name) = meta["fileName"].as_str() else {
+        return VideoStatus::None;
+    };
+    let path = dir.join(file_name);
+    let Ok(md) = fs::metadata(&path) else {
+        return VideoStatus::None;
+    };
+    if !md.is_file() || md.len() == 0 {
+        return VideoStatus::None;
+    }
+    VideoStatus::Ready {
+        bytes: md.len(),
+        file_name: file_name.to_string(),
+        width: meta["width"].as_u64().unwrap_or(0) as u32,
+        height: meta["height"].as_u64().unwrap_or(0) as u32,
     }
 }
 
